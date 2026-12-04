@@ -15,7 +15,7 @@ import os
 import time
 import uuid
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -121,6 +121,26 @@ class Shown(BaseModel):
     volume_cm3: float = 0.0
     valid: bool = True
     solids: int = 1
+    # What a bounding box hides: true size when turned, holes and rods, outlines at three heights, slopes.
+    features: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProbeJob(BaseModel):
+    """A measurement someone wants taken on a model that was already run: a short script with the parts
+    at hand. It is how a checker measures for itself what the standard report does not give."""
+
+    kind: Literal["probe"] = "probe"
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
+    folder: str  # the scratch folder of the run, inside the projects folder
+    script: str
+    created: float = Field(default_factory=time.time)
+
+
+class ProbeResult(BaseModel):
+    job: str
+    ok: bool
+    output: str = ""  # what the script printed
+    error: str = ""
 
 
 class RunResult(BaseModel):
@@ -155,19 +175,22 @@ def _write_atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def submit(root: Path, job: "BuildJob | RunJob") -> None:
+def submit(root: Path, job: "BuildJob | RunJob | ProbeJob") -> None:
     prepare(root)
     _write_atomic(_dir(root, "pending") / f"{job.id}.json", job.model_dump_json())
 
 
-def _parse(text: str) -> "BuildJob | RunJob":
-    """A job file is a run job when it says so; everything else is a build, as before run jobs existed."""
-    if json.loads(text).get("kind") == "run":
+def _parse(text: str) -> "BuildJob | RunJob | ProbeJob":
+    """A job file says what kind it is; one that does not is a build, as before the other kinds existed."""
+    kind = json.loads(text).get("kind")
+    if kind == "run":
         return RunJob.model_validate_json(text)
+    if kind == "probe":
+        return ProbeJob.model_validate_json(text)
     return BuildJob.model_validate_json(text)
 
 
-def claim(root: Path) -> "BuildJob | RunJob | None":
+def claim(root: Path) -> "BuildJob | RunJob | ProbeJob | None":
     """Take the oldest pending job, or None. Safe against a second worker: the rename decides."""
     pending = sorted(_dir(root, "pending").glob("*.json"), key=lambda p: (p.stat().st_mtime, p.name))
     for path in pending:
@@ -183,7 +206,7 @@ def claim(root: Path) -> "BuildJob | RunJob | None":
     return None
 
 
-def finish(root: Path, result: "BuildResult | RunResult") -> None:
+def finish(root: Path, result: "BuildResult | RunResult | ProbeResult") -> None:
     _write_atomic(_dir(root, "done") / f"{result.job}.json", result.model_dump_json())
     (_dir(root, "running") / f"{result.job}.json").unlink(missing_ok=True)
 
@@ -193,6 +216,16 @@ def take_result(root: Path, job_id: str) -> BuildResult | None:
     path = _dir(root, "done") / f"{job_id}.json"
     try:
         result = BuildResult.model_validate_json(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    path.unlink(missing_ok=True)
+    return result
+
+
+def take_probe(root: Path, job_id: str) -> ProbeResult | None:
+    path = _dir(root, "done") / f"{job_id}.json"
+    try:
+        result = ProbeResult.model_validate_json(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     path.unlink(missing_ok=True)
@@ -233,6 +266,9 @@ def recover(root: Path) -> list[BuildResult]:
             continue
         if isinstance(job, RunJob):
             finish(root, RunResult(job=job.id, ok=False, error="worker restarted during the run"))
+            continue
+        if isinstance(job, ProbeJob):
+            finish(root, ProbeResult(job=job.id, ok=False, error="worker restarted during the measurement"))
             continue
         result = BuildResult(
             job=job.id, project=job.project, version=job.version, ok=False, error="worker restarted during the build"

@@ -26,6 +26,76 @@ INTERSECTION_MM3 = 1.0
 MAX_ERROR_CHARS = 1500
 
 
+MAX_ROUND_FEATURES = 16
+PLAIN_FACES = 6  # a plain block has six faces; anything with more gets its cross-sections reported
+
+
+def _features(shape: Any) -> dict[str, Any]:
+    """What a bounding box hides, as plain geometry: the true size of a part that is turned, round holes
+    and rods with their diameters, the outline at three heights (which gives a taper and a wall's
+    thickness), and the slope of slanted faces. Nothing here knows what the part is for."""
+    out: dict[str, Any] = {}
+    box = shape.BoundBox
+    try:
+        centre = shape.CenterOfMass
+        out["center_mm"] = [round(centre.x, 1), round(centre.y, 1), round(centre.z, 1)]
+        props = shape.PrincipalProperties
+        axes = [props[k] for k in ("FirstAxisOfInertia", "SecondAxisOfInertia", "ThirdAxisOfInertia")]
+        points = shape.tessellate(max(0.5, box.DiagonalLength / 300))[0]
+        extents = [max(p.dot(a) for p in points) - min(p.dot(a) for p in points) for a in axes]
+        out["true_size_mm"] = sorted((round(e, 1) for e in extents), reverse=True)
+        longest = axes[extents.index(max(extents))]
+        out["long_side_from_vertical_deg"] = round(math.degrees(math.acos(min(1.0, abs(longest.z)))), 1)
+    except Exception:  # noqa: S110 - a shape without mass properties simply has none to report
+        pass
+    rounds: dict[tuple[Any, ...], dict[str, Any]] = {}
+    slopes: set[float] = set()
+    area = shape.Area or 1.0
+    for face in shape.Faces:
+        kind = face.Surface.__class__.__name__
+        if kind == "Cylinder":
+            u0, u1, v0, v1 = face.ParameterRange
+            if abs(u1 - u0) < math.pi:  # a rounded edge, not a hole or a rod
+                continue
+            axis, radius = face.Surface.Axis, face.Surface.Radius
+            middle = face.Surface.Center + axis * ((v0 + v1) / 2)
+            key = (round(radius, 1), round(middle.x), round(middle.y), round(middle.z))
+            if key in rounds:
+                rounds[key]["length_mm"] = round(rounds[key]["length_mm"] + abs(v1 - v0), 1)
+                continue
+            rounds[key] = {
+                "kind": "rod" if shape.isInside(middle, 1e-3, False) else "hole",
+                "diameter_mm": round(radius * 2, 2),
+                "at_mm": [round(middle.x, 1), round(middle.y, 1), round(middle.z, 1)],
+                "axis": [round(abs(axis.x), 2), round(abs(axis.y), 2), round(abs(axis.z), 2)],
+                "length_mm": round(abs(v1 - v0), 1),
+            }
+        elif kind == "Plane" and face.Area > area * 0.04:
+            tilt = round(math.degrees(math.acos(min(1.0, abs(face.normalAt(0, 0).z)))), 1)
+            if 1.0 < tilt < 89.0:
+                slopes.add(tilt)
+    if rounds:
+        out["round"] = list(rounds.values())[:MAX_ROUND_FEATURES]
+    if slopes:
+        out["slanted_faces_deg_from_horizontal"] = sorted(slopes)[:8]
+    if len(shape.Faces) > PLAIN_FACES and box.ZLength > 1:
+        sections = []
+        for fraction in (0.02, 0.5, 0.98):
+            z = box.ZMin + box.ZLength * fraction
+            try:
+                wires = shape.slice(App.Vector(0, 0, 1), z)
+            except Exception:  # noqa: S112 - no outline at this height
+                continue
+            outlines = sorted(
+                ([round(w.BoundBox.XLength, 1), round(w.BoundBox.YLength, 1)] for w in wires), reverse=True
+            )
+            if outlines:
+                sections.append({"z_mm": round(z, 1), "outlines_xy_mm": outlines[:4]})
+        if sections:
+            out["sections"] = sections
+    return out
+
+
 def _measure(folder: str, made: list[dict[str, Any]]) -> dict[str, Any]:
     whole = Part.makeCompound([m["obj"].Shape for m in made]).BoundBox
     os.makedirs(os.path.join(folder, "parts"), exist_ok=True)
@@ -47,6 +117,7 @@ def _measure(folder: str, made: list[dict[str, Any]]) -> dict[str, Any]:
                 "volume_cm3": round(shape.Volume / 1000, 1),
                 "valid": bool(shape.isValid()),
                 "solids": len(shape.Solids),
+                "features": _features(shape),
             }
         )
     crossing = []

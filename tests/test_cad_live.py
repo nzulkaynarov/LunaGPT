@@ -163,6 +163,13 @@ show(outer.cut(inner).cut(hole), "Кашпо", color=(0.5, 0.5, 0.5), material="
 show(Part.makeBox(100, 100, 100), "Куб", color=(0.9, 0.2, 0.2))
 show(Part.makeSphere(40, App.Vector(100, 50, 50)), "Шар", color=(0.2, 0.2, 0.9))
 """,
+    "tilted": """
+bar = Part.makeBox(1500, 40, 90)
+bar.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), 20)
+show(bar, "Брусок спинки", color=(0.6, 0.4, 0.2), material="брус 40 × 90")
+leg = Part.makeCylinder(20, 450, App.Vector(300, 300, 0))
+show(leg, "Ножка", color=(0.2, 0.2, 0.2))
+""",
     "broken": "import nothing_like_this\n",
     "nothing": "x = Part.makeBox(1, 1, 1)\n",
 }
@@ -186,7 +193,13 @@ def runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[RunResult,
          "from lunagpt.cad import jobs, worker\n"
          "root = Path('/data/cad-projects')\n"
          "while (job := jobs.claim(root)) is not None:\n"
-         "    jobs.finish(root, worker.run(root, job))\n"],
+         "    jobs.finish(root, worker.run(root, job))\n"
+         "jobs.submit(root, jobs.ProbeJob(id='probe', folder='.work/planter', script="
+         "'print(round(parts[\"Кашпо\"].Volume / 1000, 1)); parts[\"Кашпо\"].translate(App.Vector(9, 9, 9))'))\n"
+         "jobs.submit(root, jobs.ProbeJob(id='outside', folder='../etc', script='print(1)'))\n"
+         "jobs.submit(root, jobs.ProbeJob(id='wrong', folder='.work/planter', script='print(parts[\"нет\"])'))\n"
+         "while (job := jobs.claim(root)) is not None:\n"
+         "    jobs.finish(root, worker.probe(root, job))\n"],
         capture_output=True, text=True, timeout=600, check=False,
     )  # fmt: skip
     assert done.returncode == 0, done.stderr[-2000:]
@@ -230,3 +243,36 @@ def test_a_script_that_fails_or_shows_nothing_says_why(runs: dict[str, tuple[Run
     assert not broken.ok and "ModuleNotFoundError" in broken.error and "line 1" in broken.error and broken.looks == []
     nothing, _ = runs["nothing"]
     assert not nothing.ok and "showed nothing" in nothing.error
+
+
+def test_the_report_gives_what_a_bounding_box_hides(runs: dict[str, tuple[RunResult, Path]]) -> None:
+    """Half of the first benchmark's unconfirmed points were a checker with nothing but boxes to go on."""
+    planter = runs["planter"][0].parts[0].features
+    [hole] = [r for r in planter["round"] if r["kind"] == "hole"]
+    assert (hole["diameter_mm"], hole["axis"], hole["length_mm"]) == (20.0, [0.0, 0.0, 1.0], 30.0)
+    low, middle, _ = planter["sections"]
+    assert low["outlines_xy_mm"] == [[400.0, 400.0], [20.0, 20.0]]  # through the bottom: the block and the drain
+    assert middle["outlines_xy_mm"] == [[400.0, 400.0], [340.0, 340.0]]  # the wall is (400 - 340) / 2 = 30
+
+    bar, leg = runs["tilted"][0].parts
+    assert bar.size_mm != [1500.0, 40.0, 90.0]  # turned: its box says nothing true about its section
+    assert bar.features["true_size_mm"] == [1500.0, 90.0, 40.0] and bar.features["long_side_from_vertical_deg"] == 90.0
+    assert bar.features["slanted_faces_deg_from_horizontal"] == [20.0, 70.0]
+    [rod] = leg.features["round"]
+    assert (rod["kind"], rod["diameter_mm"], rod["length_mm"]) == ("rod", 40.0, 450.0)
+    assert leg.features["long_side_from_vertical_deg"] == 0.0 and leg.features["center_mm"] == [300.0, 300.0, 225.0]
+
+
+def test_a_measurement_of_ones_own_reads_the_model_and_cannot_change_it(
+    runs: dict[str, tuple[RunResult, Path]],
+) -> None:
+    _, root = runs["planter"]
+    measured = jobs.take_probe(root, "probe")
+    assert measured is not None and measured.output.strip() == str(runs["planter"][0].parts[0].volume_cm3)
+    assert "immutable" in measured.error  # the script then tried to move the part: FreeCAD refused
+    saved = (root / ".work" / "planter" / "model.FCStd").stat().st_mtime
+    assert saved < (root / ".work" / "planter" / "probe.json").stat().st_mtime  # the model was not saved again
+    outside = jobs.take_probe(root, "outside")
+    assert outside is not None and not outside.ok and "no model to measure" in outside.error
+    wrong = jobs.take_probe(root, "wrong")
+    assert wrong is not None and not wrong.ok and "KeyError" in wrong.error

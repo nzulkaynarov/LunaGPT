@@ -18,7 +18,18 @@ from pathlib import Path
 
 from lunagpt.cad import gate, jobs, naming, sheets, store
 from lunagpt.cad.dxf_check import outline_problem
-from lunagpt.cad.jobs import BuildJob, BuildResult, Check, Contact, Part, RunJob, RunResult, Shown
+from lunagpt.cad.jobs import (
+    BuildJob,
+    BuildResult,
+    Check,
+    Contact,
+    Part,
+    ProbeJob,
+    ProbeResult,
+    RunJob,
+    RunResult,
+    Shown,
+)
 from lunagpt.cad.kit import cut_list_csv, kit
 from lunagpt.cad.materials import DECORS, DEFAULT_DECOR, SHEETS
 
@@ -151,6 +162,25 @@ def run(root: Path, job: RunJob) -> RunResult:
     shutil.rmtree(folder / "parts", ignore_errors=True)
     result.seconds = round(time.monotonic() - started, 1)
     return result
+
+
+PROBE_TIMEOUT_SECONDS = 60
+
+
+def probe(root: Path, job: ProbeJob) -> ProbeResult:
+    """A measurement on a model that a run left in its scratch folder; the model itself is not touched."""
+    folder = (root / job.folder).resolve()
+    work = (root / jobs.WORK).resolve()
+    if work not in folder.parents or not (folder / "model.FCStd").is_file():
+        return ProbeResult(job=job.id, ok=False, error="there is no model to measure in this folder")
+    (folder / "probe.py").write_text(job.script, encoding="utf-8")
+    (folder / "probe.json").unlink(missing_ok=True)
+    problem = _run([FREECAD, str(HERE / "probe_freecad.py")], {"CAD_JOB_DIR": str(folder)}, PROBE_TIMEOUT_SECONDS)
+    try:
+        measured = json.loads((folder / "probe.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ProbeResult(job=job.id, ok=False, error=f"FreeCAD: {problem or 'no result was written'}")
+    return ProbeResult(job=job.id, ok=not measured["error"], output=measured["output"], error=measured["error"])
 
 
 def sweep(root: Path, now: float | None = None) -> int:
@@ -291,6 +321,15 @@ def serve(root: Path = ROOT) -> None:
             continue
         busy[0] = job.id
         waited = gate.wait_for_turn(root, cpus)
+        if isinstance(job, ProbeJob):
+            try:
+                measured = probe(root, job)
+            except Exception as exc:  # one broken job must not stop the queue
+                logger.exception("probe %s failed", job.id)
+                measured = ProbeResult(job=job.id, ok=False, error=f"worker: {type(exc).__name__}")
+            jobs.finish(root, measured)
+            busy[0] = ""
+            continue
         if isinstance(job, RunJob):
             try:
                 ran = run(root, job)

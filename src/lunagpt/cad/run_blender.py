@@ -47,16 +47,19 @@ def main() -> None:
     radius = max((high - low).length / 2, 0.01)
 
     bpy.ops.mesh.primitive_plane_add(size=max(radius * 40, 10), location=(centre.x, centre.y, low.z))
-    bpy.context.object.data.materials.append(surface("floor", [0.75, 0.75, 0.75], 0.9))
+    bpy.context.object.data.materials.append(surface("floor", [0.62, 0.62, 0.62], 0.9))
     bpy.ops.object.light_add(type="SUN", rotation=(math.radians(50), 0, math.radians(-35)))
-    bpy.context.object.data.energy = 3.0
+    bpy.context.object.data.energy = 2.2
     bpy.ops.object.light_add(type="SUN", rotation=(math.radians(60), 0, math.radians(130)))
-    bpy.context.object.data.energy = 1.0
+    bpy.context.object.data.energy = 0.7
     world = bpy.data.worlds.new("world")
     world.use_nodes = True
     world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.9, 0.92, 0.95, 1)
+    world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.45
     scene = bpy.context.scene
     scene.world = world
+    # Colours as given, not as a film would show them: an olive front must look olive to whoever checks it.
+    scene.view_settings.view_transform = "Standard"
     camera = bpy.data.objects.new("camera", bpy.data.cameras.new("camera"))
     scene.collection.objects.link(camera)
     scene.camera = camera

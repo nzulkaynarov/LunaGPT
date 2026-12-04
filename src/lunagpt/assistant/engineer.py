@@ -26,16 +26,18 @@ from lunagpt.cad.skills import Skill
 
 logger = logging.getLogger("lunagpt.assistant.engineer")
 
-# luna-pro (Claude Opus) would suit the checker better, whose word a person must trust; Luna's gateway
-# key has no access to it, and the trial of 2026-12-05 ran on luna-smart.
+# The checker's word is what a person is asked to trust, so it runs on the stronger model: on luna-smart it
+# twice wrote "the sizes fit" and still answered "no" (benchmark of 2026-12-05). The engineer stays on
+# luna-smart: it is corrected by the checker anyway, and it makes most of the calls.
 ENGINEER_MODEL = "luna-smart"
-CHECKER_MODEL = "luna-smart"
+CHECKER_MODEL = "luna-pro"
 ENGINEER_TOKENS = 12000
-CHECKER_TOKENS = 3000
+CHECKER_TOKENS = 4000
 MODEL_TIMEOUT_SECONDS = 300.0
 MAX_ROUNDS = 8  # runs of the model the engineer may spend on one piece
-MAX_REVIEWS = 2  # times the checker's refusal goes back to the engineer
-MAX_PARTS_SHOWN = 80  # parts listed to a model; the rest are counted
+MAX_REVIEWS = 3  # times the checker's refusal goes back to the engineer
+MAX_MEASURES = 4  # measurements of its own the checker may take before it must answer
+MAX_PARTS_SHOWN = 400  # parts listed to a model; the rest are counted
 
 Met = Literal["yes", "no", "unclear"]
 # One gateway call: model, messages, tools, metadata, max_tokens, timeout -> the assistant message.
@@ -44,6 +46,8 @@ CallFn = Callable[
 ]
 # Run a model script through the CAD worker: the measurements and the pictures.
 RunFn = Callable[[str], Awaitable[tuple[RunResult, list[bytes]]]]
+# Take a measurement on the model a run left behind: (the run's folder, a measuring script) -> what it printed.
+ProbeFn = Callable[[str, str], Awaitable[str]]
 
 
 @dataclass(frozen=True)
@@ -182,63 +186,88 @@ ENGINEER_TOOLS = [
     },
 ]
 
-CHECKER_PROMPT = """Ты независимый контролёр. Тебе дают договор с пунктами приёмки, замеры геометрического ядра \
-и картинки построенной модели с трёх сторон. Того, кто строил, ты не слышал и на слово ему не веришь.
+CHECKER_PROMPT = """Ты независимый контролёр. Тебе дают договор с пунктами приёмки, отчёт геометрического ядра \
+о построенной модели и её картинки с трёх сторон. Того, кто строил, ты не слышал и на слово ему не веришь.
 
 По каждому пункту договора ответь: yes — подтверждается замерами или видно на картинках; no — не выполнено; \
-unclear — по тому, что тебе дали, подтвердить нельзя. К каждому ответу дай доказательство: какой замер или что \
-именно на картинке.
+unclear — подтвердить нечем. К каждому ответу дай доказательство: какой замер или что именно на картинке.
 
-Правила:
-- Замеры ядра — факты. Если число в договоре расходится с замером больше чем на 1 %, или на 2 мм для малых \
-размеров, это no.
-- Будь строг. «Наверное, есть» — это unclear. То, чего не видно и нет в замерах, не выполнено.
+Что есть в отчёте ядра по каждой детали: габарит по осям (size_mm) и положение (at_mm); настоящий размер \
+детали, даже если она повёрнута (true_size_mm), и наклон её длинной стороны от вертикали; круглые отверстия \
+и стержни с диаметрами и положением (round); контуры сечения на трёх высотах (sections: по ним видно \
+сужение и толщину стенки — разность внешнего и внутреннего контура пополам); наклон скошенных граней.
+
+Если в отчёте нет того, что нужно для пункта, измерь сам: вызови measure со скриптом для FreeCAD. В скрипте \
+есть parts (название детали -> её фигура; список, если название повторяется), model (все детали вместе), \
+App, Part, math. Напечатай результат через print. Например: print(parts["Кашпо"].slice(App.Vector(0,0,1), \
+5)[0].BoundBox.XLength). Не больше {measures} измерений.
+
+Как решать:
+- Замеры ядра — факты. Сначала назови факт, потом сравни с договором. Если всё, что названо в пункте, в \
+допуске — это yes, без «но». Допуск: 1 % или 2 мм, для слов «около» и «примерно» — 10 %.
+- Не требуй того, чего в пункте нет, и не суди по одному габариту повёрнутую деталь: бери true_size_mm.
+- То, чего не видно и нет в замерах после твоих измерений, — unclear. «Наверное, есть» — тоже unclear.
 - Если есть фото-образец, сравни с ним то, о чём договорились: состав, пропорции, цвета.
-- Судишь только по пунктам договора. Того, что в договор не входит, не требуй.
 
-Ответь вызовом verdict: по одному ответу на каждый пункт, в том же порядке."""
+Закончи вызовом verdict: по одному ответу на каждый пункт, в том же порядке."""
 
-CHECKER_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "verdict",
-            "description": "Ответ по каждому пункту договора.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "points": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "number": {"type": "integer", "description": "Номер пункта договора, с 1"},
-                                "met": {"type": "string", "enum": ["yes", "no", "unclear"]},
-                                "evidence": {"type": "string"},
-                            },
-                            "required": ["number", "met", "evidence"],
+MEASURE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "measure",
+        "description": "Измерить построенную модель своим скриптом FreeCAD; вернёт то, что скрипт напечатал.",
+        "parameters": {"type": "object", "properties": {"script": {"type": "string"}}, "required": ["script"]},
+    },
+}
+VERDICT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "verdict",
+        "description": "Ответ по каждому пункту договора.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "points": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "number": {"type": "integer", "description": "Номер пункта договора, с 1"},
+                            "met": {"type": "string", "enum": ["yes", "no", "unclear"]},
+                            "evidence": {"type": "string"},
                         },
-                    }
-                },
-                "required": ["points"],
+                        "required": ["number", "met", "evidence"],
+                    },
+                }
             },
+            "required": ["points"],
         },
-    }
-]
+    },
+}
 NO_INTERSECTIONS = "Детали не проходят друг сквозь друга"
 SOUND = "Геометрия каждой детали цельная и без ошибок"
 
 
+def _part_facts(part: Any) -> dict[str, Any]:
+    """One part for a model to read: its sizes and whatever of its features says more than they do."""
+    shown: dict[str, Any] = {"name": part.name, "size_mm": part.size_mm, "at_mm": part.at_mm}
+    if part.material:
+        shown["material"] = part.material
+    shown["color"] = [round(c, 2) for c in part.color]
+    features = dict(part.features)
+    if sorted(features.get("true_size_mm", [])) == sorted(part.size_mm):
+        features.pop("true_size_mm", None)  # it stands square to the axes: the box already is its true size
+        features.pop("long_side_from_vertical_deg", None)
+    features.pop("center_mm", None) if "round" not in features and "sections" not in features else None
+    return {**shown, **features}
+
+
 def facts(result: RunResult) -> str:
-    """The kernel's measurements as a model reads them: the same text for the engineer and the checker."""
-    parts = [
-        {"name": p.name, "size_mm": p.size_mm, "at_mm": p.at_mm, "material": p.material, "color": p.color}
-        for p in result.parts[:MAX_PARTS_SHOWN]
-    ]
+    """The kernel's report as a model reads it: the same text for the engineer and the checker."""
     shown: dict[str, Any] = {
         "overall_mm": result.overall_mm,
         "part_count": len(result.parts),
-        "parts": parts,
+        "parts": [_part_facts(p) for p in result.parts[:MAX_PARTS_SHOWN]],
         "intersections": result.intersections,
         "invalid_parts": [p.name for p in result.parts if not p.valid],
     }
@@ -271,32 +300,56 @@ def measured_verdicts(result: RunResult) -> list[Verdict]:
 
 
 async def check(
-    call: CallFn, contract: Contract, result: RunResult, looks: list[bytes], meta: dict[str, Any]
+    call: CallFn,
+    contract: Contract,
+    result: RunResult,
+    looks: list[bytes],
+    meta: dict[str, Any],
+    probe: ProbeFn | None = None,
 ) -> list[Verdict]:
-    """The checker's answer to every point of the contract, plus the two the kernel answers itself. A point
-    the checker skipped, or could not be asked about, is "unclear": never silently passed."""
+    """The checker's answer to every point of the contract, plus the two the kernel answers itself. It
+    may measure the model for itself first. A point it skipped, or could not be asked about, is
+    "unclear": never silently passed."""
     content: list[dict[str, Any]] = [{"type": "text", "text": "Договор:\n" + contract.text()}]
     if contract.photo is not None:
         content += [
             {"type": "text", "text": "Фото-образец от человека:"},
             *_images([contract.photo], contract.photo_type),
         ]
-    content += [{"type": "text", "text": "Замеры ядра:\n" + facts(result)}]
+    content += [{"type": "text", "text": "Отчёт ядра:\n" + facts(result)}]
     content += [{"type": "text", "text": "Модель спереди слева, спереди справа и сверху:"}, *_images(looks)]
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": CHECKER_PROMPT},
+        {"role": "system", "content": CHECKER_PROMPT.format(measures=MAX_MEASURES)},
         {"role": "user", "content": content},
     ]
     answers: dict[int, tuple[Met, str]] = {}
+    measured = 0
     try:
-        message = await call(CHECKER_MODEL, messages, CHECKER_TOOLS, meta, CHECKER_TOKENS, MODEL_TIMEOUT_SECONDS)
-        for tool_call in message.get("tool_calls") or []:
-            raw = tool_call["function"].get("arguments")
-            args = raw if isinstance(raw, dict) else json.loads(raw or "{}")
-            for point in args.get("points") or []:
-                number, met = point.get("number"), point.get("met")
-                if isinstance(number, int) and met in ("yes", "no", "unclear"):
-                    answers[number] = (met, str(point.get("evidence") or "").strip())
+        while not answers:
+            can_measure = probe is not None and measured < MAX_MEASURES
+            tools = [MEASURE_TOOL, VERDICT_TOOL] if can_measure else [VERDICT_TOOL]
+            message = await call(CHECKER_MODEL, messages, tools, meta, CHECKER_TOKENS, MODEL_TIMEOUT_SECONDS)
+            calls = message.get("tool_calls") or []
+            if not calls:
+                break
+            messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
+            for tool_call in calls:
+                raw = tool_call["function"].get("arguments")
+                args = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+                reply = "принято"
+                if tool_call["function"]["name"] == "measure" and probe is not None and can_measure:
+                    measured += 1
+                    reply = await probe(result.folder, str(args.get("script") or "")) or "скрипт ничего не напечатал"
+                elif tool_call["function"]["name"] == "measure":
+                    reply = "Измерения закончились. Отвечай verdict по тому, что есть."
+                else:
+                    for point in args.get("points") or []:
+                        number, met = point.get("number"), point.get("met")
+                        if isinstance(number, int) and met in ("yes", "no", "unclear"):
+                            answers[number] = (met, str(point.get("evidence") or "").strip())
+                messages.append({"role": "tool", "tool_call_id": tool_call["id"], "content": reply})
+            if not any(c["function"]["name"] == "measure" for c in calls):
+                break  # it answered, or called nothing useful: either way there is no more to wait for
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         logger.warning("the checker failed: %s", type(exc).__name__)
     verdicts = []
@@ -326,6 +379,7 @@ async def design(
     max_rounds: int = MAX_ROUNDS,
     max_reviews: int = MAX_REVIEWS,
     on_round: Callable[[int, RunResult], None] | None = None,
+    probe: ProbeFn | None = None,
 ) -> Outcome:
     """Build what the contract describes and have it checked. Always returns an outcome with the checker's
     report when anything was built, so a result that falls short is shown as such, not hidden or passed."""
@@ -381,7 +435,7 @@ async def design(
                 if outcome.result is None:
                     reply = "Проверять нечего: ни один скрипт не выполнился. Вызови run_model."
                 else:
-                    outcome.verdicts = await check(call, contract, outcome.result, outcome.looks, meta)
+                    outcome.verdicts = await check(call, contract, outcome.result, outcome.looks, meta, probe)
                     if outcome.accepted or outcome.reviews >= max_reviews:
                         finished = True
                         reply = "Принято." if outcome.accepted else "Проверка закончена."
@@ -394,7 +448,7 @@ async def design(
             messages.append({"role": "user", "content": [*look, *_images(pictures)]})
     if not finished and outcome.result is not None:
         # Out of rounds, or the engineer's model fell silent: what exists is still judged, never assumed.
-        outcome.verdicts = await check(call, contract, outcome.result, outcome.looks, meta)
+        outcome.verdicts = await check(call, contract, outcome.result, outcome.looks, meta, probe)
         outcome.note = outcome.note or "инженер не закончил за отведённое число попыток"
     return outcome
 

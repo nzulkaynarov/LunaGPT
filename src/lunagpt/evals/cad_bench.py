@@ -61,13 +61,17 @@ async def one(name: str, contract: Contract, root: Path, out: Path) -> Row:
     async def run(script: str):  # type: ignore[no-untyped-def]
         return await runner.run_script(root, script)
 
+    async def probe(folder: str, script: str) -> str:
+        measured = await runner.probe_script(root, folder, script)
+        return measured.output if measured.ok else f"{measured.output}\nОшибка измерения: {measured.error}".strip()
+
     meta = {
         "source": "luna_assistant",
         "session_id": f"cad-bench:{name}",
         "tags": ["client:luna-assistant", "feature:cad-bench"],
     }
     started = time.monotonic()
-    outcome = await engineer.design(call, contract, run, meta)
+    outcome = await engineer.design(call, contract, run, meta, probe=probe)
     row = Row(name, outcome, time.monotonic() - started, sum(costs))
     folder = out / name
     folder.mkdir(parents=True, exist_ok=True)

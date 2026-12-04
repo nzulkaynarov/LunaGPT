@@ -117,7 +117,7 @@ async def test_a_refusal_goes_back_and_the_fixed_model_is_checked_again() -> Non
 
 async def test_what_the_checker_never_confirms_is_reported_as_not_done() -> None:
     """The engineer says "finished" three times; the person still sees which point is not met."""
-    rounds = [call_of("run_model", script="v"), FINISH, verdict("yes", "no")] * 3
+    rounds = [call_of("run_model", script="v"), FINISH, verdict("yes", "no")] * (engineer.MAX_REVIEWS + 1)
     outcome = await engineer.design(Models(*rounds), CONTRACT, Worker(), {}, SKILLS)
     assert not outcome.accepted and outcome.reviews == engineer.MAX_REVIEWS
     assert [(v.point, v.met) for v in outcome.verdicts][:2] == [
@@ -128,15 +128,8 @@ async def test_what_the_checker_never_confirms_is_reported_as_not_done() -> None
 
 
 async def test_the_kernel_answers_what_needs_no_judgement() -> None:
-    models = Models(
-        call_of("run_model", script="v"),
-        FINISH,
-        verdict("yes", "yes"),
-        FINISH,
-        verdict("yes", "yes"),
-        FINISH,
-        verdict("yes", "yes"),
-    )
+    again = [FINISH, verdict("yes", "yes")] * engineer.MAX_REVIEWS
+    models = Models(call_of("run_model", script="v"), FINISH, verdict("yes", "yes"), *again)
     worker = Worker(ran(crossing=["Ножка x Полка: 12.0 cm3"], valid=False))
     outcome = await engineer.design(models, CONTRACT, worker, {}, SKILLS)
     by_point = {v.point: v for v in outcome.verdicts}
@@ -267,3 +260,54 @@ def test_old_scratch_folders_are_swept_and_fresh_ones_kept(tmp_path: Path) -> No
     os.utime(old, (long_ago, long_ago))
     assert worker.sweep(tmp_path) == 1 and not old.exists() and fresh.exists()
     assert worker.sweep(tmp_path / "nowhere") == 0
+
+
+async def test_the_checker_measures_for_itself_what_the_report_does_not_give() -> None:
+    measured: list[tuple[str, str]] = []
+
+    async def probe(folder: str, script: str) -> str:
+        measured.append((folder, script))
+        return "300.0"
+
+    result = ran()
+    result.folder = ".work/j"
+    models = Models(
+        call_of("measure", script="print(parts['Кашпо'].slice(App.Vector(0,0,1), 5)[0].BoundBox.XLength)"),
+        verdict("yes", "yes"),
+    )
+    verdicts = await engineer.check(models, CONTRACT, result, [b"p"], {}, probe)
+    assert [v.met for v in verdicts[:2]] == ["yes", "yes"] and measured[0][0] == ".work/j"
+    assert models.calls[0][0] == "luna-pro" and models.calls[0][2] == ["measure", "verdict"]
+    assert '"300.0"' in models.text(1)  # what it measured is in front of it when it answers
+    for told in ("на слово ему не веришь", "true_size_mm", "Сначала назови факт", "без «но»"):
+        assert told in models.calls[0][1][0]["content"]
+
+    # without a way to measure it is not offered one, and it cannot measure forever
+    plain = Models(verdict("yes", "unclear"))
+    await engineer.check(plain, CONTRACT, result, [b"p"], {})
+    assert plain.calls[0][2] == ["verdict"]
+    endless = Models(*[call_of("measure", script="print(1)")] * engineer.MAX_MEASURES, verdict("yes", "yes"))
+    verdicts = await engineer.check(endless, CONTRACT, result, [b"p"], {}, probe)
+    assert endless.calls[-1][2] == ["verdict"] and [v.met for v in verdicts[:2]] == ["yes", "yes"]
+
+
+def test_the_report_gives_what_a_bounding_box_hides_and_lists_every_part() -> None:
+    tilted = Shown(
+        name="Брусок спинки", size_mm=[1500, 55, 95.6], at_mm=[0, 0, 0],
+        features={"true_size_mm": [1500.0, 90.0, 40.0], "long_side_from_vertical_deg": 90.0, "center_mm": [1, 2, 3]},
+    )  # fmt: skip
+    planter = Shown(
+        name="Кашпо", size_mm=[400, 400, 450], at_mm=[0, 0, 0],
+        features={"true_size_mm": [450.0, 400.0, 400.0], "center_mm": [200, 200, 240],
+                  "round": [{"kind": "hole", "diameter_mm": 20.0, "at_mm": [200, 200, 15], "length_mm": 30.0}],
+                  "sections": [{"z_mm": 9.0, "outlines_xy_mm": [[302.0, 302.0], [20.0, 20.0]]}]},
+    )  # fmt: skip
+    many = [Shown(name=f"Деталь {n}", size_mm=[16, 300, 600], at_mm=[n, 0, 0]) for n in range(120)]
+    text = engineer.facts(RunResult(job="j", ok=True, overall_mm={"x": 1.0}, parts=[tilted, planter, *many]))
+    report = json.loads(text)
+    by_name = {part["name"]: part for part in report["parts"]}
+    assert by_name["Брусок спинки"]["true_size_mm"] == [1500.0, 90.0, 40.0]  # the bar is 40 x 90, whatever its box
+    assert by_name["Кашпо"]["round"][0]["diameter_mm"] == 20.0 and by_name["Кашпо"]["sections"][0]["z_mm"] == 9.0
+    assert "true_size_mm" not in by_name["Кашпо"] and "center_mm" in by_name["Кашпо"]  # no repeating the box
+    assert "center_mm" not in by_name["Брусок спинки"]
+    assert len(report["parts"]) == 122 and "parts_not_listed" not in report  # a kitchen of 93 parts is shown whole
