@@ -238,3 +238,32 @@ def test_run_jobs_and_build_jobs_share_one_queue(tmp_path: Path) -> None:
 def test_accepted_means_every_point_confirmed(met: list[str], accepted: bool) -> None:
     outcome = engineer.Outcome(verdicts=[Verdict("п", m) for m in met])  # type: ignore[arg-type]
     assert outcome.accepted is accepted
+
+
+def test_the_benchmark_spans_the_ways_things_are_made_and_every_task_can_be_checked() -> None:
+    from lunagpt.evals.cad_tasks import TASKS
+
+    assert len(TASKS) >= 12
+    for name, contract in TASKS.items():
+        assert len(contract.criteria) >= 4, name  # enough points for "accepted" to mean something
+        assert contract.making, name  # how it is made decides what a good model of it is
+        assert any(ch.isdigit() for ch in " ".join(contract.criteria)), name  # at least one point is a number
+    ways = " ".join(contract.making for contract in TASKS.values()).lower()
+    for way in ("распил", "бетон", "принтер", "сварка", "доска", "фанера"):  # not one craft with many names
+        assert way in ways
+    assert "kitchen-galley" in TASKS  # the request the first version failed stays in the set
+
+
+def test_old_scratch_folders_are_swept_and_fresh_ones_kept(tmp_path: Path) -> None:
+    import os
+
+    from lunagpt.cad import worker
+
+    old, fresh = jobs.work_dir(tmp_path, "old"), jobs.work_dir(tmp_path, "fresh")
+    for folder in (old, fresh):
+        folder.mkdir(parents=True)
+        (folder / "model.py").write_text("x")
+    long_ago = old.stat().st_mtime - worker.RUN_KEPT_SECONDS - 60
+    os.utime(old, (long_ago, long_ago))
+    assert worker.sweep(tmp_path) == 1 and not old.exists() and fresh.exists()
+    assert worker.sweep(tmp_path / "nowhere") == 0

@@ -36,6 +36,9 @@ lint: ## Проверка качества кода с ruff и mypy
 eval: ## Прогнать проверки Luna (память, напоминания, календарь, списки) и записать их в Langfuse
 	LANGFUSE_HOST=http://localhost:3001 uv run python -m lunagpt.evals $(SUITES)
 
+cad-bench: ## Прогнать набор CAD-заданий через настоящую службу и модели: инженер строит, контролёр судит
+	uv run python -m lunagpt.evals.cad_bench $(TASKS)
+
 clean: ## Удалить ВСЕ данные (память семьи, ключи шлюза, трассы); спросит подтверждение
 	@echo "Это удалит все базы LunaGPT. Последняя копия: $$(ls -1t /data/backups/lunagpt/lunagpt-*.dump 2>/dev/null | head -1)"
 	@read -p "Напишите DELETE, чтобы продолжить: " answer && [ "$$answer" = "DELETE" ]
