@@ -32,7 +32,10 @@ logger = logging.getLogger("lunagpt.assistant.engineer")
 ENGINEER_MODEL = "luna-smart"
 CHECKER_MODEL = "luna-pro"
 ENGINEER_TOKENS = 12000
-CHECKER_TOKENS = 4000
+# Thirteen points with their evidence, after reading six sheets, did not fit 4000: the checker came back
+# with an empty verdict on a kitchen (benchmark of 2026-12-05).
+CHECKER_TOKENS = 12000
+EMPTY_VERDICTS = 1  # times an answer with no points is asked for again before the points stay "unclear"
 MODEL_TIMEOUT_SECONDS = 300.0
 MAX_ROUNDS = 8  # runs of the model the engineer may spend on one piece
 MAX_REVIEWS = 3  # times the checker's refusal goes back to the engineer
@@ -136,7 +139,8 @@ ENGINEER_PROMPT = """Ты инженер-конструктор. Тебе даю
 
 Как строить:
 - Так, как это будут изготавливать: то, что делается отдельной деталью, отдаётся отдельным show. То, что \
-отливается или печатается целиком, — одна деталь: слей части через fuse.
+отливается или печатается целиком, — одна деталь: слей части через fuse. Сварное, склеенное, сбитое изделие \
+собирают из отдельно нарезанных заготовок: каждая заготовка — своя деталь, не сливай их.
 - Детали не должны проходить друг сквозь друга: в жизни так не бывает.
 - Размеры держи в переменных в начале скрипта.
 - Цвет и материал задавай такими, как в договоре: по ним изделие узнают на картинке.
@@ -161,9 +165,11 @@ front смотрит на перёд изделия (со стороны −Y), 
 настоящую длину наклонного отрезка. Точки бери из тех же переменных, по которым строил модель.
 - Каждая позиция должна быть видна хотя бы на одном виде. Деталь, закрытая другой, показанной не считается: \
 дай ещё вид, где закрывающие детали скрыты, и подпиши его: title="Вид спереди. Фасады не показаны".
-- На видах давай размеры для сборки: габариты, ширины и шаг секций, высоты полок и ярусов, привязки. Каждый \
-размер — один раз, без повтора на другом виде. На одном виде система подписывает столько позиций, сколько \
-читается; остальные ищет на следующих видах.
+- На видах давай размеры для сборки: габариты, ширины и шаг секций цепочкой, высоты полок и ярусов, \
+привязки того, что ставят по месту. Одних габаритов мало: по ним не собрать. Каждый размер — один раз, без \
+повтора на другом виде.
+- Названия листов и видов пиши словами того, кто собирает: «Левый ряд, вид спереди», не «Вид с +X».
+- На одном виде система подписывает столько позиций, сколько читается; остальные ищет на следующих видах.
 - Без sheet и view система даст три стандартных вида с габаритами. Для вещи сложнее одной детали этого мало.
 - Нормы оформления и приёмы — в навыке drawing-norms.
 
@@ -245,7 +251,8 @@ CHECKER_PROMPT = """Ты независимый контролёр. Тебе д�
 о построенной модели и её картинки с трёх сторон. Того, кто строил, ты не слышал и на слово ему не веришь.
 
 По каждому пункту договора ответь: yes — подтверждается замерами или видно на картинках; no — не выполнено; \
-unclear — подтвердить нечем. К каждому ответу дай доказательство: какой замер или что именно на картинке.
+unclear — подтвердить нечем. К каждому ответу дай доказательство в одной-двух фразах: какой замер или что \
+именно на картинке.
 
 Что есть в отчёте ядра по каждой детали: габарит по осям (size_mm) и положение (at_mm); настоящий размер \
 детали, даже если она повёрнута (true_size_mm), и наклон её длинной стороны от вертикали; круглые отверстия \
@@ -321,6 +328,7 @@ DOC_POINTS = [
 DOC_MADE = "Комплект чертежей выпущен"
 DOC_FOUND = "Каждая позиция спецификации отмечена номером на сборочном чертеже"
 MAX_PAGES_SHOWN = 10
+OUTDATED = "Замеры и картинки этого прогона убраны: после него модель менялась. Смотри последний прогон."
 
 
 def _part_facts(part: Any) -> dict[str, Any]:
@@ -428,6 +436,7 @@ async def check(
     ]
     answers: dict[int, tuple[Met, str]] = {}
     measured = 0
+    empty = 0
     try:
         while not answers:
             can_measure = probe is not None and measured < MAX_MEASURES
@@ -451,9 +460,14 @@ async def check(
                         number, met = point.get("number"), point.get("met")
                         if isinstance(number, int) and met in ("yes", "no", "unclear"):
                             answers[number] = (met, str(point.get("evidence") or "").strip())
+                if tool_call["function"]["name"] == "verdict" and not answers:
+                    reply = f"В ответе нет ни одного пункта. Ответь по всем {len(criteria)} пунктам, коротко."
                 messages.append({"role": "tool", "tool_call_id": tool_call["id"], "content": reply})
-            if not any(c["function"]["name"] == "measure" for c in calls):
-                break  # it answered, or called nothing useful: either way there is no more to wait for
+            if any(c["function"]["name"] == "measure" for c in calls):
+                continue
+            if answers or empty >= EMPTY_VERDICTS:
+                break  # it answered, or was asked again and still did not: there is no more to wait for
+            empty += 1
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         logger.warning("the checker failed: %s", type(exc).__name__)
     verdicts = []
@@ -500,6 +514,7 @@ async def design(
     messages: list[dict[str, Any]] = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     outcome = Outcome()
     finished = False
+    stale: list[int] = []  # messages holding the measurements and pictures of the run before the latest
     while outcome.rounds < max_rounds and not finished:
         try:
             message = await call(ENGINEER_MODEL, messages, ENGINEER_TOOLS, meta, ENGINEER_TOKENS, MODEL_TIMEOUT_SECONDS)
@@ -535,6 +550,11 @@ async def design(
                 if result.ok:
                     outcome.script, outcome.result, outcome.looks = script, result, looks
                     reply, pictures = facts(result), looks
+                    # A kitchen's measurements are 15 thousand tokens; five runs of them, resent on every
+                    # call, were most of what it cost. Only the latest run describes the model as it is.
+                    for index in stale:
+                        messages[index] = {**messages[index], "content": OUTDATED}
+                    stale = [len(messages)]
                 else:
                     reply = f"Скрипт не выполнился: {result.error}"
             elif name == "finish":
@@ -557,9 +577,11 @@ async def design(
             messages.append({"role": "tool", "tool_call_id": tool_call["id"], "content": reply})
         if pictures:
             look = [{"type": "text", "text": "Модель спереди слева, спереди справа и сверху. Сверь с договором."}]
+            stale.append(len(messages))
             messages.append({"role": "user", "content": [*look, *_images(pictures)]})
         if sheets:
             seen = [{"type": "text", "text": "Листы документации. Смотри глазами того, кто будет по ним делать."}]
+            stale.append(len(messages))
             messages.append({"role": "user", "content": [*seen, *_images(sheets)]})
     if not finished and outcome.result is not None:
         # Out of rounds, or the engineer's model fell silent: what exists is still judged, never assumed.

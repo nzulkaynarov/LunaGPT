@@ -110,6 +110,7 @@ class RunJob(BaseModel):
     title: str = ""
     author: str = ""
     code: str = ""
+    date: str = ""  # ДД.ММ.ГГ where the person is; the worker's own clock runs on UTC
     created: float = Field(default_factory=time.time)
 
 

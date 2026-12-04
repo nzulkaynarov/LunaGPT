@@ -22,7 +22,7 @@ async def run_script(
 ) -> tuple[RunResult, list[bytes]]:
     """The measurements and the pictures of one run. A worker that never answers gives a failed result
     with the reason, so whoever asked can say so instead of waiting forever."""
-    job = RunJob(script=script, title=title, author=author, code=code)
+    job = RunJob(script=script, title=title, author=author, code=code, date=time.strftime("%d.%m.%y"))
     jobs.submit(root, job)
     started = time.monotonic()
     while True:

@@ -568,10 +568,12 @@ def build(drafting: Drafting, made: list[dict[str, Any]], true_sizes: list[list[
         line["plate"] = kind["plate"]
         line["drawn"] = kind["outline"] == "other" and not line["bought"]
         line["outline"] = kind["outline"]
-        if not line["drawn"] or line["position"] in drawn_by_engineer:
-            continue
         named = (line["name"], *line["names"], *(_stem(name) for name in line["names"]))
         asked = next((drafting.details[name] for name in named if name in drafting.details), None)
+        if asked is not None and not line["bought"]:
+            line["drawn"] = True  # sizes or notes were asked for it: they need a drawing to stand on
+        if not line["drawn"] or line["position"] in drawn_by_engineer:
+            continue
         views = _detail(shapes[line["first"]], kind, asked)
         if views:
             details.append({"position": line["position"], "views": views})

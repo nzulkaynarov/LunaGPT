@@ -171,7 +171,10 @@ def _paper(root: Path, folder: Path, job: RunJob) -> Paper:
     try:
         drawing = json.loads((folder / "drawing.json").read_text(encoding="utf-8"))
         info = eskd.Info(
-            title=job.title or "Изделие", code=job.code or "ПР", author=job.author, date=time.strftime("%d.%m.%y")
+            title=job.title or "Изделие",
+            code=job.code or "ПР",
+            author=job.author,
+            date=job.date or time.strftime("%d.%m.%y"),
         )
         sheets_made, shown = eskd.album(folder / "drawings.pdf", drawing, info)
         pictures = eskd.rasterize(folder / "drawings.pdf", folder)

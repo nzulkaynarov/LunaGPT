@@ -148,9 +148,8 @@ async def test_a_point_the_checker_skipped_or_could_not_judge_is_unclear_never_p
     assert [v.met for v in skipped[:2]] == ["yes", "unclear"]
     down = await engineer.check(Models(httpx.ConnectError("down")), CONTRACT, result, [b"p"], {})
     assert [v.met for v in down[:2]] == ["unclear", "unclear"] and "не ответил" in down[0].evidence
-    nonsense = await engineer.check(
-        Models(call_of("verdict", points=[{"number": 1, "met": "maybe"}])), CONTRACT, result, [], {}
-    )
+    maybe = call_of("verdict", points=[{"number": 1, "met": "maybe"}])
+    nonsense = await engineer.check(Models(maybe, maybe), CONTRACT, result, [], {})
     assert nonsense[0].met == "unclear"
 
 
@@ -418,3 +417,30 @@ def test_the_norms_the_engineer_reads_name_their_sources() -> None:
         assert source in drawings
     assert "furniture-norms" in by_name["cabinet-sheet-goods"].body  # craft defers to the norms, not to memory
     assert "850" not in by_name["cabinet-sheet-goods"].body
+
+
+async def test_a_verdict_with_no_points_is_asked_for_again_and_never_read_as_agreement() -> None:
+    empty = call_of("verdict", points=[])
+    models = Models(empty, verdict("yes", "no"))
+    verdicts = await engineer.check(models, CONTRACT, ran(), [b"png"], {})
+    assert [v.met for v in verdicts[:2]] == ["yes", "no"]
+    assert "нет ни одного пункта. Ответь по всем 2 пунктам" in models.text(1)
+    silent = Models(empty, empty)
+    verdicts = await engineer.check(silent, CONTRACT, ran(), [b"png"], {})
+    assert [v.met for v in verdicts[:2]] == ["unclear", "unclear"] and len(silent.calls) == 2
+    assert engineer.CHECKER_TOKENS >= 12000  # thirteen points and six sheets did not fit a third of this
+
+
+async def test_only_the_latest_run_stays_in_the_conversation() -> None:
+    models = Models(call_of("run_model", script="one"), call_of("see_drawings"), call_of("run_model", script="two"),
+                    FINISH, verdict(*["yes"] * 5))  # fmt: skip
+    first, second = drawn(), drawn()
+    first.overall_mm = {"x": 111.0, "y": 111.0, "z": 111.0}
+    outcome = await engineer.design(models, CONTRACT, Worker(first, second), {}, SKILLS, pages=sheets_of)
+    assert outcome.accepted and outcome.script == "two"
+    before = json.dumps(models.calls[2][1], ensure_ascii=False)  # the call after the first run and its sheets
+    assert "111.0" in before and before.count("data:image/png;base64") == 5
+    after = json.dumps(models.calls[3][1], ensure_ascii=False)  # the call after the second run
+    assert "111.0" not in after and after.count("data:image/png;base64") == 3  # only the second run's pictures
+    assert after.count(engineer.OUTDATED) == 3  # the first run's measurements, pictures and sheets
+    assert "400.0" in after
