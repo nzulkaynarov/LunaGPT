@@ -7,6 +7,9 @@ parts run through each other. Only the standard library and FreeCAD: this is Fre
 
     show(shape, name, color=(r, g, b), material="", note="")
 
+The same script may say what a maker needs to see on paper: sheet(title), view(look, parts) and
+dim(point_a, point_b, side) are described in fc_drawing.py. What it leaves unsaid gets standard views.
+
 Reads `model.py` from the folder in CAD_JOB_DIR, writes `build.json`, `model.FCStd`, `model.step` and
 one STL per part there.
 """
@@ -14,12 +17,17 @@ one STL per part there.
 import json
 import math
 import os
+import sys
 import time
 import traceback
 from typing import Any
 
 import FreeCAD as App
 import Part
+
+# FreeCAD's Python does not know where Luna's code lives; this file's own place says it.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from lunagpt.cad import fc_drawing  # noqa: E402
 
 # Pairs whose boxes do not meet are skipped, so the kernel is asked only about neighbours; a kitchen of
 # 202 parts must not escape the check, as it did when this was 150.
@@ -39,12 +47,11 @@ def _features(shape: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
     box = shape.BoundBox
     try:
-        centre = shape.CenterOfMass
+        solid = fc_drawing.body(shape)
+        centre = solid.CenterOfMass
         out["center_mm"] = [round(centre.x, 1), round(centre.y, 1), round(centre.z, 1)]
-        props = shape.PrincipalProperties
-        axes = [props[k] for k in ("FirstAxisOfInertia", "SecondAxisOfInertia", "ThirdAxisOfInertia")]
-        points = shape.tessellate(max(0.5, box.DiagonalLength / 300))[0]
-        extents = [max(p.dot(a) for p in points) - min(p.dot(a) for p in points) for a in axes]
+        axes = fc_drawing.own_axes(shape)
+        extents = fc_drawing.extents(shape, axes)
         out["true_size_mm"] = sorted((round(e, 1) for e in extents), reverse=True)
         longest = axes[extents.index(max(extents))]
         out["long_side_from_vertical_deg"] = round(math.degrees(math.acos(min(1.0, abs(longest.z)))), 1)
@@ -66,7 +73,7 @@ def _features(shape: Any) -> dict[str, Any]:
                 rounds[key]["length_mm"] = round(rounds[key]["length_mm"] + abs(v1 - v0), 1)
                 continue
             rounds[key] = {
-                "kind": "rod" if shape.isInside(middle, 1e-3, False) else "hole",
+                "kind": "rod" if fc_drawing.body(shape).isInside(middle, 1e-3, False) else "hole",
                 "diameter_mm": round(radius * 2, 2),
                 "at_mm": [round(middle.x, 1), round(middle.y, 1), round(middle.z, 1)],
                 "axis": [round(abs(axis.x), 2), round(abs(axis.y), 2), round(abs(axis.z), 2)],
@@ -165,15 +172,28 @@ def main() -> None:
 
     started = time.time()
     out: dict[str, Any]
+    drafting = fc_drawing.Drafting()
     try:
         with open(os.path.join(folder, "model.py"), encoding="utf-8") as fh:
             source = fh.read()
-        scope = {"App": App, "FreeCAD": App, "Part": Part, "math": math, "doc": doc, "show": show, "__name__": "model"}
+        scope = {
+            "App": App, "FreeCAD": App, "Part": Part, "math": math, "doc": doc, "show": show,
+            "sheet": drafting.sheet, "view": drafting.view, "dim": drafting.dim, "__name__": "model",
+        }  # fmt: skip
         exec(compile(source, "model.py", "exec"), scope)  # noqa: S102 - the model is a script by design
         doc.recompute()
         if not made:
             raise ValueError("the script showed nothing: call show(shape, name, ...) for every part")
         out = _measure(folder, made)
+        true_sizes = [
+            part["features"].get("true_size_mm") or sorted(part["size_mm"], reverse=True) for part in out["parts"]
+        ]
+        drawing = fc_drawing.build(drafting, made, true_sizes)
+        with open(os.path.join(folder, "drawing.json"), "w", encoding="utf-8") as fh:
+            json.dump(drawing, fh, ensure_ascii=False)
+        out["positions"] = len(drawing["specification"])
+        out["positions_not_shown"] = drawing["positions_not_shown"]
+        out["sheets"] = [sheet["title"] for sheet in drawing["sheets"]]
         App.ParamGet("User parameter:BaseApp/Preferences/Document").SetBool("CreateBackupFiles", False)
         doc.saveAs(os.path.join(folder, "model.FCStd"))
         import Import
