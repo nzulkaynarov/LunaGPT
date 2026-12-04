@@ -90,3 +90,21 @@ def kit(parts: list[Part], contacts: list[Contact]) -> Kit:
         hinges=sum(_door_hinges(p.length_mm) * p.quantity for p in doors),
         handles=sum(p.quantity for p in doors),
     )
+
+
+def shopping_lines(kit: Kit) -> list[str]:
+    """The shopping list in the words of a hardware shop."""
+    lines = [f"{SHEETS[code].title}: {count} лист(а) размером {SHEETS[code].sheet_mm[0]}×{SHEETS[code].sheet_mm[1]} мм"
+             for code, count in kit.sheets.items()]  # fmt: skip
+    if kit.edge_m:
+        lines.append(f"Кромка в цвет плиты: {kit.edge_m:g} м (с запасом 10%)".replace(".", ","))
+    for count, name in (
+        (kit.confirmats, "Конфирмат (евровинт) 7×50 мм и столько же заглушек в цвет"),
+        (kit.shelf_supports, "Полкодержатель"),
+        (kit.back_nails, "Гвоздь или саморез 3×16 мм для задней стенки"),
+        (kit.hinges, "Петля мебельная накладная с доводчиком"),
+        (kit.handles, "Ручка мебельная"),
+    ):
+        if count:
+            lines.append(f"{name}: {count} шт.")
+    return lines

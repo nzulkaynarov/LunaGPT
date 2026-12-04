@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 from datetime import UTC, datetime, timedelta
 
 from aiogram import Bot, Dispatcher
@@ -30,6 +31,9 @@ def local_now() -> datetime:
 async def main() -> None:
     if not settings.luna_telegram_bot_token or not settings.litellm_assistant_key:
         raise SystemExit("LUNA_TELEGRAM_BOT_TOKEN and LITELLM_ASSISTANT_KEY are required")
+    # CAD projects are shared with the luna-cad worker and the owner's desktop as one group: what Luna
+    # creates there must be writable by that group, or the worker cannot fill a version's folder.
+    os.umask(0o002)
     bot = Bot(settings.luna_telegram_bot_token)
     me = await bot.get_me()
     await apply_profile(bot)
@@ -41,6 +45,9 @@ async def main() -> None:
     )
     dispatcher = Dispatcher()
     dispatcher.include_router(build_router(luna))
+    resumed = await luna.projects.resume()  # builds that were under way when Luna last stopped
+    if resumed:
+        logger.info("watching %d project builds again", resumed)
     logger.info("Luna AI Assistant started as @%s", me.username)
     await asyncio.gather(
         dispatcher.start_polling(

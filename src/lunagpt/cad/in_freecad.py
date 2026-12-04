@@ -152,7 +152,8 @@ def _build(job: dict[str, Any], folder: str) -> dict[str, Any]:
                 contacts.append({"a": a["code"], "b": b["code"], "length_mm": round(max(along), 1)})
                 touched.update((a["code"], b["code"]))
     check("no_intersections", not crossing, "; ".join(crossing[:8]))
-    loose = [p["code"] for p in made if p["code"] not in touched]
+    # A door hangs on hinges with a gap to the carcass, so it touches nothing and is not "loose".
+    loose = [p["code"] for p in made if p["code"] not in touched and p["kind"] != "door"]
     check("attached", not loose or len(made) == 1, ", ".join(loose), level="warn")
 
     names = job["files"]

@@ -16,7 +16,9 @@ from lunagpt.models import AssistantMember
 
 def test_the_version_follows_the_menu_and_the_news() -> None:
     adult, kid = menu.menu_layout("adult"), menu.menu_layout("kid")
-    assert updates.version("adult", adult) == updates.version("owner", menu.menu_layout("owner"))
+    assert updates.version("adult", adult) == updates.version("owner", adult)  # the menu decides, not the role
+    # while «🏗 Проекты» is the owner's alone, the owner's menu differs from the other adult's
+    assert updates.version("owner", menu.menu_layout("owner")) != updates.version("adult", adult)
     assert updates.version("adult", adult) != updates.version("kid", kid)
     assert updates.version("adult", adult) != updates.version("adult", adult + [["🆕"]])
     assert updates.newest_news() and all("2026" not in line for line in updates.newest_news())

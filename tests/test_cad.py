@@ -15,7 +15,7 @@ from lunagpt.assistant import monitor
 from lunagpt.cad import gate, jobs, naming, sheets, store
 from lunagpt.cad.dxf_check import outline_problem
 from lunagpt.cad.jobs import BuildJob, BuildResult, Check, Contact, Part, Requirements
-from lunagpt.cad.kit import cut_list_csv, kit
+from lunagpt.cad.kit import cut_list_csv, kit, shopping_lines
 
 # --- names ---------------------------------------------------------------------------------------
 
@@ -426,7 +426,7 @@ def test_a_long_cut_list_and_long_steps_flow_onto_more_pages(tmp_path: Path, mon
 
 def test_shopping_list_leaves_out_what_the_piece_does_not_need() -> None:
     shelf_only = [_part("a", "panel", 800, 300), _part("b", "panel", 800, 300)]
-    lines = sheets.shopping_lines(kit(shelf_only, [Contact(a="a", b="b", length_mm=300)]))
+    lines = shopping_lines(kit(shelf_only, [Contact(a="a", b="b", length_mm=300)]))
     assert lines == [
         "ЛДСП 16 мм: 1 лист(а) размером 2750×1830 мм",
         "Кромка в цвет плиты: 1,8 м (с запасом 10%)",

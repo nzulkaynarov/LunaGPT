@@ -8,7 +8,9 @@ import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
+import httpx
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
@@ -33,7 +35,7 @@ from aiohttp import ClientError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from lunagpt.assistant import access, live_reply, updates, usage
+from lunagpt.assistant import access, live_reply, llm, project_llm, updates, usage
 from lunagpt.assistant.calendar_desk import (
     CALENDAR_PREFIXES,
     EVENT_CANCEL,
@@ -83,7 +85,8 @@ from lunagpt.assistant.menu import (
 from lunagpt.assistant.people import FAMILY_HOME, PEOPLE_CANCEL, PEOPLE_PREFIXES, PeopleDesk
 from lunagpt.assistant.phrases import PHRASE_CANCEL, PHRASE_PREFIXES, PhraseDesk
 from lunagpt.assistant.pi_client import PiClient
-from lunagpt.assistant.reminder_desk import CITY_CANCEL, NEW_CANCEL, REMINDER_PREFIXES, ReminderDesk
+from lunagpt.assistant.project_desk import BTN_PROJECTS, PROJECT_PREFIXES, PROJECT_ROLES, ProjectDesk
+from lunagpt.assistant.reminder_desk import CITY_CANCEL, NEW_CANCEL, REMIND, REMINDER_PREFIXES, ReminderDesk
 from lunagpt.assistant.reminders import is_reminder_request
 from lunagpt.assistant.school_desk import SCHOOL_PREFIXES, SchoolDesk, is_school_text, photo_kind
 from lunagpt.assistant.speech import (
@@ -253,6 +256,17 @@ class LunaBot:
         self.dialogue = Dialogue(lambda: self._memory)
         self.memories = MemoryDesk(bot, memory, self.dialogue.forget)
         self.internet = InternetDesk(bot, session_factory, pi, make_quiz, self._today)
+        self.projects = ProjectDesk(
+            bot,
+            Path(settings.cad_projects_dir),
+            call=project_llm.gateway_call,
+            count=self._count,
+            may_ask=self._may_ask,
+            add_to_list=self.lists.add_from_chat,
+            ask_reminder=lambda user_id: self.reminders.ask_new(user_id, REMIND),
+            search_chat=self._search_chat,
+            place_of=lambda member: member.brief_city or "",
+        )
         self.context: ChatContext = ChatContext(
             session_factory,
             reminders=self.reminders,
@@ -261,6 +275,8 @@ class LunaBot:
             calendar=self.calendar,
             stories=self.stories,
             phrases=self.phrases,
+            projects=self.projects,
+            recent_photo=self.dialogue.recent_photo,
         )
         self._background: set[asyncio.Task[None]] = set()
         self._locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -373,6 +389,10 @@ class LunaBot:
         if picture is not None and member.role == "kid" and self.internet.awaiting_chore(user_id):
             await self.internet.chore(member, (message.caption or "").strip(), picture.file_id)
             return
+        if picture is not None and member.role in PROJECT_ROLES and self.projects.in_session(user_id):
+            sent = await self._project_photo(member, (message.caption or "").strip(), picture)
+            if sent:
+                return
         if picture is not None:
             await self._count(user_id, "photo")
             await self._photo(member, (message.caption or "").strip(), picture, message.message_id)
@@ -429,8 +449,14 @@ class LunaBot:
                     await self.calendar.request_event(member, text, from_screen=True, asked=_asked(message))
                 await self._drop_prompt(message)
             return
+        if OLD_BUTTONS.get(text, text) in MENU_FEATURES:
+            self.projects.leave(user_id)  # a menu tap means the person moved on; the project keeps its place
         if await self._menu_action(member, text):
             self.internet.forget_chore(user_id)  # a menu tap means the child moved on
+            return
+        # An answer in a project's conversation; False means it was about something else, so it goes on.
+        in_project = member.role in PROJECT_ROLES and not text.startswith("/") and self.projects.in_session(user_id)
+        if in_project and await self.projects.on_input(member, text):
             return
         if member.role == "kid" and self.internet.awaiting_chore(user_id):
             await self.internet.chore(member, text)
@@ -507,6 +533,8 @@ class LunaBot:
             await self._send(member.telegram_id, *await self.memories.view(member, 0))
         elif text == BTN_LISTS and family:
             await self.lists.view(member)
+        elif text == BTN_PROJECTS and member.role in PROJECT_ROLES:
+            await self.projects.view(member)
         elif text == BTN_FAMILY and adult:
             await self._send(member.telegram_id, FAMILY_MENU, family_keyboard())
         elif text == BTN_PEOPLE and adult:
@@ -583,6 +611,8 @@ class LunaBot:
             await self.lists.handle(callback, member, prefix, args)
         elif prefix in INTERNET_PREFIXES:
             await self.internet.handle(callback, member, prefix, args)
+        elif prefix in PROJECT_PREFIXES:
+            await self.projects.handle(callback, member, prefix, args)
 
     @staticmethod
     def _callback_allowed(role: str, prefix: str) -> bool:
@@ -590,6 +620,8 @@ class LunaBot:
             return role in access.ROLES
         if prefix in INTERNET_PREFIXES or prefix in (PHRASE_ASK, PHRASE_CANCEL):
             return role == "kid"
+        if prefix in PROJECT_PREFIXES:
+            return role in PROJECT_ROLES
         if prefix in ("fhp", "fhi", FAMILY_HOME):
             return role in access.ADULT_ROLES
         if prefix in MEMORY_PREFIXES or prefix in REMINDER_PREFIXES | SCHOOL_PREFIXES | CALENDAR_PREFIXES:
@@ -635,6 +667,33 @@ class LunaBot:
         async with ChatActionSender.typing(chat_id=user_id, bot=self._bot):
             read = self.school.read_schedule if kind == "schedule" else self.school.read_tasks
             await read(member, caption, data.read(), image_type)
+
+    async def _project_photo(self, member: AssistantMember, caption: str, picture: PhotoSize | Document) -> bool:
+        """A photo sent while a project waits for an answer goes to the project; False leaves it to the chat."""
+        if (picture.file_size or 0) > MAX_PHOTO_BYTES:
+            return False
+        try:
+            data = await self._bot.download(picture)
+        except (TelegramAPIError, ClientError, TimeoutError) as exc:
+            logger.warning("could not download a photo for a project: %s", type(exc).__name__)
+            return False
+        if data is None:
+            return False
+        image_type = picture.mime_type if isinstance(picture, Document) and picture.mime_type else "image/jpeg"
+        handled: bool = await self.projects.on_input(member, caption, data.read(), image_type)
+        return handled
+
+    async def _search_chat(self, system: str, question: str) -> str:
+        """One answer from the adults' model that may search the web; used for a project's price estimate."""
+        metadata = {
+            "trace_id": str(uuid.uuid4()),
+            "source": "luna_assistant",
+            "tags": ["client:luna-assistant", "feature:project-price"],
+        }
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": question}]
+        async with httpx.AsyncClient() as client:
+            answer: str = await llm._run_model(client, "luna-smart", messages, metadata, use_search=True)
+        return answer
 
     async def _voice_text(self, member: AssistantMember, voice: Voice | VideoNote) -> str | None:
         """Turn a voice note or the sound of a round video into text and show it, or explain why not."""

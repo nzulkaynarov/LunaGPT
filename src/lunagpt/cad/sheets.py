@@ -28,7 +28,7 @@ from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import Paragraph, Table, TableStyle
 
 from lunagpt.cad.jobs import Part
-from lunagpt.cad.kit import Kit
+from lunagpt.cad.kit import Kit, shopping_lines
 from lunagpt.cad.materials import SHEETS
 
 FONT_DIRS = ("/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu", "/usr/share/fonts/TTF")
@@ -372,24 +372,6 @@ def _lines(book: _Book, title: str, lines: list[str], numbered: bool) -> None:
                 y = _text(canvas, text, 6 * mm, y, width - 12 * mm, 11) - 3 * mm
 
         book.add(title if number == 1 else f"{title} (продолжение)", draw, wide=True)
-
-
-def shopping_lines(kit: Kit) -> list[str]:
-    """The shopping list in the words of a hardware shop."""
-    lines = [f"{SHEETS[code].title}: {count} лист(а) размером {SHEETS[code].sheet_mm[0]}×{SHEETS[code].sheet_mm[1]} мм"
-             for code, count in kit.sheets.items()]  # fmt: skip
-    if kit.edge_m:
-        lines.append(f"Кромка в цвет плиты: {kit.edge_m:g} м (с запасом 10%)".replace(".", ","))
-    for count, name in (
-        (kit.confirmats, "Конфирмат (евровинт) 7×50 мм и столько же заглушек в цвет"),
-        (kit.shelf_supports, "Полкодержатель"),
-        (kit.back_nails, "Гвоздь или саморез 3×16 мм для задней стенки"),
-        (kit.hinges, "Петля мебельная накладная с доводчиком"),
-        (kit.handles, "Ручка мебельная"),
-    ):
-        if count:
-            lines.append(f"{name}: {count} шт.")
-    return lines
 
 
 def album_pdf(

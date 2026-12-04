@@ -13,7 +13,7 @@ from lunagpt.models import AssistantMember
 
 ABOUT_FILE = Path(__file__).with_name("about.md")
 SECTIONS_BY_ROLE = {
-    "owner": ("all", "family", "adult"),
+    "owner": ("all", "family", "adult", "owner"),
     "adult": ("all", "family", "adult"),
     "kid": ("all", "family", "kid"),
     "guest": ("all", "guest"),

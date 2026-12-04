@@ -5,8 +5,11 @@ a change is a new version, so "the cabinet as it was on Tuesday" can always be o
 """
 
 import os
+import re
+import shutil
 import time
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -15,6 +18,12 @@ from lunagpt.cad.jobs import Requirements
 
 PROJECT_FILE = "project.json"
 SCRIPT_FILE = "model.py"
+SEED_FILE = "seed.py"  # in a project made from another: the model it starts from
+
+
+Status = Literal["talk", "brief", "sketch", "done", "built"]
+STATUS_ORDER: tuple[Status, ...] = ("talk", "brief", "sketch", "done", "built")
+MAX_CHAT_TURNS = 60  # what the consultant sees of an old conversation; the answers themselves are in the brief
 
 
 class Version(BaseModel):
@@ -23,18 +32,73 @@ class Version(BaseModel):
     note: str = ""  # what changed, in the person's words
     ok: bool = False
     approved: bool = False
+    stage: Literal["", "sketch", "final"] = ""  # what has been made of it: nothing yet, the sketch, the album
+    base: int | None = None  # the version it grew from, when not simply the one before
+
+
+class Turn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str
+
+
+class Question(BaseModel):
+    """What Luna last asked and is waiting for; kept so the conversation resumes on the same question."""
+
+    text: str
+    options: list[str] = Field(default_factory=list)
+    recommended: int | None = None  # index into options
+    why: str = ""
+
+
+class Brief(BaseModel):
+    """The proposal the person agrees to before anything is built."""
+
+    kind: str = ""  # шкаф, тумба, полка
+    room: str = ""
+    material: str = "LDSP16"
+    description: str = ""
+    simplifications: list[str] = Field(default_factory=list)  # where it differs from the photo, and why
+    warnings: list[str] = Field(default_factory=list)  # fix it to the wall, a long shelf sags
+
+
+class BasedOn(BaseModel):
+    project: str
+    version: int
+    title: str
+
+
+class Job(BaseModel):
+    """A build that is under way: Luna watches for its result, also after a restart."""
+
+    id: str
+    stage: Literal["sketch", "final"]
+    version: int
+    attempt: int = 1
+    submitted: float = Field(default_factory=time.time)
+    change: str = ""  # what the person asked to change, when this build is an edit
+    restore: bool = False  # an earlier version built again as the newest: its own sizes become the project's
 
 
 class Project(BaseModel):
     id: str  # the folder name, P007-shkaf-prihozhaya
     number: int
     title: str
-    owner: int  # the Telegram id of who started it
+    owner: int  # the Telegram id of whose project it is; nobody else sees it
     created: float = Field(default_factory=time.time)
+    updated: float = Field(default_factory=time.time)
+    status: Status = "talk"  # the last milestone reached; a build under way is `job`
+    archived: bool = False
     requirements: Requirements = Field(default_factory=Requirements)
     decor: str = "white"
-    brief: str = ""  # the proposal the person approved, as shown to them
-    answers: dict[str, str] = Field(default_factory=dict)  # what the person said while it was discussed
+    brief: Brief = Field(default_factory=Brief)
+    question: Question | None = None
+    chat: list[Turn] = Field(default_factory=list)
+    photos: list[str] = Field(default_factory=list)  # reference pictures the person sent, inside the folder
+    based_on: BasedOn | None = None
+    job: Job | None = None
+    failure: str = ""  # why the last build did not work, in plain words; empty once one works
+    summary: str = ""  # the engineer's one or two sentences about the piece
+    assembly: list[str] = Field(default_factory=list)
     versions: list[Version] = Field(default_factory=list)
 
     def latest(self) -> Version | None:
@@ -42,6 +106,13 @@ class Project(BaseModel):
 
     def next_version(self) -> int:
         return (self.versions[-1].number + 1) if self.versions else 1
+
+    def version(self, number: int) -> Version | None:
+        return next((v for v in self.versions if v.number == number), None)
+
+    def say(self, role: Literal["user", "assistant"], text: str) -> None:
+        self.chat.append(Turn(role=role, text=text))
+        del self.chat[:-MAX_CHAT_TURNS]
 
 
 def project_dir(root: Path, project_id: str) -> Path:
@@ -53,6 +124,7 @@ def version_path(root: Path, project_id: str, version: int) -> Path:
 
 
 def save(root: Path, project: Project) -> None:
+    project.updated = time.time()
     folder = project_dir(root, project.id)
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / f".{PROJECT_FILE}.{os.getpid()}.tmp"
@@ -68,7 +140,7 @@ def load(root: Path, project_id: str) -> Project | None:
 
 
 def projects(root: Path, owner: int | None = None) -> list[Project]:
-    """Every project, newest first; `owner` keeps only one person's."""
+    """Every project by number, newest first; `owner` keeps only one person's."""
     found: list[Project] = []
     if not root.is_dir():
         return found
@@ -97,9 +169,9 @@ def create(root: Path, title: str, owner: int) -> Project:
         return project
 
 
-def add_version(root: Path, project: Project, script: str, note: str = "") -> Version:
+def add_version(root: Path, project: Project, script: str, note: str = "", base: int | None = None) -> Version:
     """Reserve the next version and keep its model script; the build fills the folder."""
-    version = Version(number=project.next_version(), note=note)
+    version = Version(number=project.next_version(), note=note, base=base)
     folder = version_path(root, project.id, version.number)
     folder.mkdir(parents=True, exist_ok=False)
     (folder / SCRIPT_FILE).write_text(script, encoding="utf-8")
@@ -113,3 +185,86 @@ def script_of(root: Path, project_id: str, version: int) -> str | None:
         return (version_path(root, project_id, version) / SCRIPT_FILE).read_text(encoding="utf-8")
     except OSError:
         return None
+
+
+Shelf = Literal["active", "done", "archive"]
+
+
+def shelf_of(project: Project) -> Shelf:
+    """Where a project is listed: in work, finished, or put away."""
+    if project.archived:
+        return "archive"
+    return "done" if project.status in ("done", "built") else "active"
+
+
+def listing(root: Path, owner: int, shelf: Shelf) -> list[Project]:
+    """One person's projects on one shelf, the most recently touched first."""
+    mine = [p for p in projects(root, owner) if shelf_of(p) == shelf]
+    return sorted(mine, key=lambda p: p.updated, reverse=True)
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in re.split(r"[^0-9a-zа-яё]+", text.lower()) if len(w) > 1]
+
+
+def find(root: Path, owner: int, query: str) -> list[Project]:
+    """One person's projects that match every word of the query, archive included, best match first.
+    A word matches by its first letters, so «тумбы» finds «Тумба» and «прихож» finds «прихожую»."""
+    wanted = [w if any(ch.isdigit() for ch in w) else w[: max(3, len(w) - 2)] for w in _words(query)]
+    if not wanted:
+        return []
+    found = []
+    for project in projects(root, owner):
+        title = _words(project.title)
+        rest = _words(" ".join((project.brief.kind, project.brief.room, project.brief.description, project.id)))
+        if all(any(word.startswith(stem) for word in title + rest) for stem in wanted):
+            in_title = sum(any(word.startswith(stem) for word in title) for stem in wanted)
+            found.append((-in_title, project.archived, -project.updated, project))
+    return [item[3] for item in sorted(found, key=lambda item: item[:3])]
+
+
+def add_photo(root: Path, project: Project, data: bytes, extension: str = "jpg") -> str:
+    """Keep a reference picture inside the project; returns its path relative to the project folder."""
+    folder = project_dir(root, project.id) / "refs"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"refs/{len(project.photos) + 1:02d}.{extension}"
+    (project_dir(root, project.id) / name).write_bytes(data)
+    project.photos.append(name)
+    save(root, project)
+    return name
+
+
+def fork(root: Path, source: Project, version: int, title: str) -> Project:
+    """A new project that starts from one version of another: the same owner, sizes, material and model,
+    its own history. The source is not touched."""
+    project = create(root, title, source.owner)
+    project.requirements = source.requirements.model_copy()
+    project.decor = source.decor
+    project.brief = source.brief.model_copy(deep=True)
+    project.summary = source.summary
+    project.assembly = list(source.assembly)
+    project.based_on = BasedOn(project=source.id, version=version, title=source.title)
+    project.status = "brief"
+    script = script_of(root, source.id, version)
+    if script is not None:  # the engineer starts from the source's model, not from nothing
+        (project_dir(root, project.id) / SEED_FILE).write_text(script, encoding="utf-8")
+    for photo in source.photos:
+        target = project_dir(root, project.id) / photo
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(project_dir(root, source.id) / photo, target)
+        project.photos.append(photo)
+    save(root, project)
+    return project
+
+
+def seed_of(root: Path, project_id: str) -> str | None:
+    """The model a project made from another starts from; None for a project made from nothing."""
+    try:
+        return (project_dir(root, project_id) / SEED_FILE).read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def built_versions(project: Project) -> list[Version]:
+    """The versions a person can look at; one the checks refused is not shown as a version."""
+    return [version for version in project.versions if version.ok]

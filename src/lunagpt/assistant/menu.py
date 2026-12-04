@@ -7,6 +7,7 @@ from lunagpt.assistant.calendar_desk import BTN_ADD_EVENT
 from lunagpt.assistant.internet_desk import BTN_ASK_TIME, BTN_CHORE, BTN_QUIZ
 from lunagpt.assistant.list_desk import BTN_NEW_LIST
 from lunagpt.assistant.memory_desk import BTN_STORY
+from lunagpt.assistant.project_desk import BTN_PROJECTS, PROJECT_ROLES
 from lunagpt.assistant.reminder_desk import BTN_NEW_REMINDER, BTN_NEW_TASK
 
 # The menu: one button per part of life; what is inside opens as inline buttons.
@@ -16,7 +17,7 @@ BTN_MEMORY = "🧠 Память"
 BTN_INTERNET = "⏳ Интернет"
 BTN_FAMILY = "🏠 Семья"
 BTN_HELP = "❓ Помощь"
-MENU_BUTTONS = {BTN_DAY, BTN_LISTS, BTN_MEMORY, BTN_INTERNET, BTN_FAMILY, BTN_HELP}
+MENU_BUTTONS = {BTN_DAY, BTN_LISTS, BTN_MEMORY, BTN_INTERNET, BTN_FAMILY, BTN_PROJECTS, BTN_HELP}
 # Inside those menus. The texts are also accepted as typed buttons, since older menus carried them.
 BTN_PEOPLE = "👥 Люди"
 BTN_INVITE = "➕ Пригласить"
@@ -37,6 +38,7 @@ MENU_FEATURES = {
     BTN_MEMORY: "memory",
     BTN_INTERNET: "internet",
     BTN_FAMILY: "family",
+    BTN_PROJECTS: "projects",
     BTN_HELP: "help",
     BTN_ASK_TIME: "internet",
     BTN_QUIZ: "quiz",
@@ -97,6 +99,13 @@ INTERNET_LINES = (
     f"• {BTN_QUIZ} — один вопрос в день",
 )
 FAMILY_LINES = (f"• {BTN_PEOPLE} — семья, гости и заявки", f"• {BTN_INVITE} — ссылка для нового человека")
+PROJECT_LINES = (
+    "• опиши, что хочешь сделать, или пришли фото: «хочу такой шкаф, что мне надо?» — расспрошу, предложу "
+    "вариант, а после твоего «да» сделаю эскиз и альбом",
+    "• в альбоме картинки, размеры, список деталей для цеха, что купить и порядок сборки; 3D-модель можно "
+    "примерить в комнате через iPhone",
+    "• проекты видишь только ты: их можно отложить, изменить, найти и сделать новый на основе старого",
+)
 WHOSE = "👤 — видишь только ты, 🏠 — видит вся семья."
 GUEST_MEMORY = f"{BTN_MEMORY} — что я запомнила о тебе. Другие этого не видят, лишнее можно удалить."
 
@@ -125,6 +134,7 @@ def help_text(role: str, calendar: bool = False) -> str:
         BTN_MEMORY: _memory_block(role),
         BTN_INTERNET: [f"{BTN_INTERNET} — сколько времени осталось", *INTERNET_LINES],
         BTN_FAMILY: [BTN_FAMILY, *FAMILY_LINES],
+        BTN_PROJECTS: [f"{BTN_PROJECTS} — 👤 мебель своими руками", *PROJECT_LINES],
     }
     intro = "\n".join([ASK_ANYTHING.format(examples=ASK_EXAMPLES.get(role, ADULT_EXAMPLES)), VOICE_HINT, PHOTO_HINT])
     screens = ["\n".join(blocks[button]) for row in menu_layout(role) for button in row if button in blocks]
@@ -141,9 +151,10 @@ BACK_AGAIN = (
 
 def menu_layout(role: str) -> list[list[str]]:
     adults = [[BTN_DAY, BTN_LISTS], [BTN_MEMORY, BTN_FAMILY], [BTN_HELP]]
+    with_projects = [[BTN_DAY, BTN_LISTS], [BTN_MEMORY, BTN_FAMILY], [BTN_PROJECTS, BTN_HELP]]
     layouts = {
-        "owner": adults,
-        "adult": adults,
+        "owner": with_projects if "owner" in PROJECT_ROLES else adults,
+        "adult": with_projects if "adult" in PROJECT_ROLES else adults,
         "kid": [[BTN_INTERNET, BTN_DAY], [BTN_LISTS, BTN_MEMORY], [BTN_HELP]],
         "guest": [[BTN_DAY, BTN_MEMORY], [BTN_HELP]],
     }

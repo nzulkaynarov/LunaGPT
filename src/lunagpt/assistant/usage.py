@@ -22,6 +22,7 @@ from lunagpt.assistant.calendar_desk import CALENDAR_PREFIXES
 from lunagpt.assistant.list_desk import LIST_PREFIXES
 from lunagpt.assistant.people import FAMILY_HOME, PEOPLE_PREFIXES
 from lunagpt.assistant.phrases import PHRASE_PREFIXES
+from lunagpt.assistant.project_desk import PROJECT_PREFIXES
 from lunagpt.assistant.reminder_desk import REMINDER_PREFIXES
 from lunagpt.assistant.school_desk import SCHOOL_PREFIXES
 from lunagpt.assistant.stories import STORY_PREFIXES
@@ -32,6 +33,7 @@ logger = logging.getLogger("lunagpt.assistant.usage")
 
 FEATURE_NAMES = {
     "chat": "чат",
+    "projects": "проекты",
     "voice": "голос",
     "photo": "фото",
     "reminders": "напоминания",
@@ -69,6 +71,7 @@ _PREFIX_GROUPS: list[tuple[frozenset[str] | set[str], str]] = [
     (frozenset({"quiz", "ntq"}), "quiz"),
     (frozenset({"nta"}), "internet"),
     (frozenset({FAMILY_HOME}), "family"),
+    (frozenset(PROJECT_PREFIXES), "projects"),
 ]
 
 

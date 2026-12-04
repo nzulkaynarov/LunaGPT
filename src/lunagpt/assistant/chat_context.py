@@ -4,6 +4,7 @@ a failure only leaves its part out."""
 
 import logging
 import re
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -25,6 +26,7 @@ from lunagpt.assistant.llm import (
     Action,
 )
 from lunagpt.assistant.phrases import PhraseDesk
+from lunagpt.assistant.project_desk import PROJECT_ROLES, ProjectDesk
 from lunagpt.assistant.reminder_desk import ReminderDesk
 from lunagpt.assistant.school_desk import SchoolDesk
 from lunagpt.assistant.stories import StoryDesk
@@ -33,6 +35,40 @@ from lunagpt.config import settings
 from lunagpt.models import AssistantMember
 
 logger = logging.getLogger("lunagpt.assistant.chat_context")
+
+OFFER_PROJECT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "offer_project",
+        "description": "Show the button that starts a furniture project from what the person just said or sent.",
+        "parameters": {
+            "type": "object",
+            "properties": {"idea": {"type": "string", "description": "The person's wish in one sentence, in Russian"}},
+            "required": ["idea"],
+        },
+    },
+}
+FIND_PROJECT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "find_project",
+        "description": "Show the person's own furniture projects that match a word.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "A word from the project: тумба, прихожая"}},
+            "required": ["query"],
+        },
+    },
+}
+PROJECTS_BLOCK = (
+    "\n\nУ этого человека есть раздел «🏗 Проекты»: мебель из плит своими руками (шкаф, тумба, стеллаж, полка). "
+    "Если он хочет сам сделать или собрать такую мебель или прислал фото мебели со словами «хочу такой», вызови "
+    "offer_project с его желанием одной фразой и коротко скажи, что проект можно начать кнопкой ниже: там ты "
+    "расспросишь и построишь. Сама размеры и список деталей в чате не придумывай. Если он просит найти или "
+    "открыть свой проект, вызови find_project со словом для поиска. Не вызывай их, когда человек спрашивает "
+    "совета о покупке готовой мебели или о другом."
+)
+PROJECTS_HINT = "\n\nПроекты мебели своими руками — в разделе «🏗 Проекты» в меню: предложи открыть его."
 
 # First, and asking for the first person: placed after the facts, the local model told 2 of 8 stories as
 # Luna's own; placed before them, 7 of 8.
@@ -65,6 +101,8 @@ class ChatContext:
         calendar: CalendarDesk,
         stories: StoryDesk,
         phrases: PhraseDesk,
+        projects: ProjectDesk | None = None,
+        recent_photo: Callable[[int], tuple[bytes, str] | None] | None = None,
     ) -> None:
         self._sessions = session_factory
         self._reminders = reminders
@@ -73,6 +111,8 @@ class ChatContext:
         self._calendar = calendar
         self._stories = stories
         self._phrases = phrases
+        self._projects = projects
+        self._recent_photo = recent_photo
 
     async def actions(self, member: AssistantMember) -> tuple[Action, ...]:
         """What the chat model may do for this person: reminders for everyone, the family's lists for family."""
@@ -109,6 +149,20 @@ class ChatContext:
             Action(schema, run, REMINDERS_BLOCK, REMINDER_HINT)
             for schema, run in zip(REMINDER_TOOLS, runs, strict=True)
         ]
+        projects = self._projects
+        if projects is not None and projects.installed and member.role in PROJECT_ROLES:
+            recent_photo = self._recent_photo
+
+            async def offer_project(args: dict[str, Any]) -> str:
+                idea = str(args.get("idea") or "").strip()
+                photo = recent_photo(member.telegram_id) if recent_photo is not None else None
+                return f"{SHOWN_PREFIX} {await projects.offer(member, idea, photo)}"
+
+            async def find_project(args: dict[str, Any]) -> str:
+                return f"{SHOWN_PREFIX} {await projects.show_found(member, str(args.get('query') or '').strip())}"
+
+            actions.append(Action(OFFER_PROJECT_TOOL, offer_project, PROJECTS_BLOCK, PROJECTS_HINT))
+            actions.append(Action(FIND_PROJECT_TOOL, find_project))
         if member.role in access.FAMILY_ROLES:
             lists = self._lists
             try:
