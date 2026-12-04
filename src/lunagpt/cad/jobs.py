@@ -1,0 +1,186 @@
+"""Build jobs and their results, and the file queue between Luna and the CAD worker.
+
+The worker container has no network, so the two sides meet in one folder of the projects volume:
+
+    .queue/pending/<id>.json   Luna wrote it; the oldest goes first
+    .queue/running/<id>.json   the worker took it
+    .queue/done/<id>.json      the result; Luna reads it and removes it
+
+A file moves between the folders by rename, which is atomic on one filesystem: a job is never seen half
+written and never taken twice.
+"""
+
+import json
+import os
+import time
+import uuid
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+QUEUE = ".queue"
+STATES = ("pending", "running", "done")
+
+
+class Requirements(BaseModel):
+    """The overall size the person asked for; a missing side is not checked."""
+
+    width_mm: float | None = None
+    height_mm: float | None = None
+    depth_mm: float | None = None
+    tolerance_mm: float = 1.0
+
+
+class BuildJob(BaseModel):
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
+    project: str  # the project's folder name
+    version: int
+    script: str  # the model, written against the helpers in in_freecad.py
+    requirements: Requirements = Field(default_factory=Requirements)
+    decor: str = "white"
+    quality: Literal["sketch", "final"] = "sketch"  # a flat three-view sheet, or realistic pictures and 3D files
+    created: float = Field(default_factory=time.time)
+
+
+class Check(BaseModel):
+    name: str
+    ok: bool
+    level: Literal["error", "warn"] = "error"
+    detail: str = ""
+
+
+class Part(BaseModel):
+    code: str
+    title: str
+    material: str
+    kind: str  # panel, shelf (removable), back, door
+    length_mm: float
+    width_mm: float
+    thickness_mm: float
+    edges_long: int = 0  # how many of the two long edges get edge banding
+    edges_short: int = 0
+    quantity: int = 1
+
+
+class Contact(BaseModel):
+    """Two parts that touch, and for how long: a joint to fasten."""
+
+    a: str
+    b: str
+    length_mm: float
+
+
+class BuildResult(BaseModel):
+    job: str
+    project: str
+    version: int
+    ok: bool  # built and every error-level check passed
+    error: str = ""  # why nothing was built: the script failed, a timeout
+    measured: dict[str, float] = Field(default_factory=dict)  # width_mm, height_mm, depth_mm
+    checks: list[Check] = Field(default_factory=list)
+    parts: list[Part] = Field(default_factory=list)
+    contacts: list[Contact] = Field(default_factory=list)
+    files: dict[str, str] = Field(default_factory=dict)  # role -> path inside the version folder
+    renderer: str = ""
+    seconds: float = 0.0
+
+    def failed_checks(self) -> list[Check]:
+        return [c for c in self.checks if not c.ok and c.level == "error"]
+
+
+def _dir(root: Path, state: str) -> Path:
+    return root / QUEUE / state
+
+
+def prepare(root: Path) -> None:
+    for state in STATES:
+        _dir(root, state).mkdir(parents=True, exist_ok=True)
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def submit(root: Path, job: BuildJob) -> None:
+    prepare(root)
+    _write_atomic(_dir(root, "pending") / f"{job.id}.json", job.model_dump_json())
+
+
+def claim(root: Path) -> BuildJob | None:
+    """Take the oldest pending job, or None. Safe against a second worker: the rename decides."""
+    pending = sorted(_dir(root, "pending").glob("*.json"), key=lambda p: (p.stat().st_mtime, p.name))
+    for path in pending:
+        target = _dir(root, "running") / path.name
+        try:
+            os.rename(path, target)
+        except FileNotFoundError:
+            continue
+        try:
+            return BuildJob.model_validate_json(target.read_text(encoding="utf-8"))
+        except ValueError:
+            target.unlink(missing_ok=True)  # not a job; nothing can be reported for it
+    return None
+
+
+def finish(root: Path, result: BuildResult) -> None:
+    _write_atomic(_dir(root, "done") / f"{result.job}.json", result.model_dump_json())
+    (_dir(root, "running") / f"{result.job}.json").unlink(missing_ok=True)
+
+
+def take_result(root: Path, job_id: str) -> BuildResult | None:
+    """The result of a job once it is there; reading it removes it from the queue."""
+    path = _dir(root, "done") / f"{job_id}.json"
+    try:
+        result = BuildResult.model_validate_json(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    path.unlink(missing_ok=True)
+    return result
+
+
+def position(root: Path, job_id: str) -> int | None:
+    """How many jobs are ahead in the queue; 0 while it runs; None when it is neither pending nor running."""
+    if (_dir(root, "running") / f"{job_id}.json").exists():
+        return 0
+    pending = sorted(_dir(root, "pending").glob("*.json"), key=lambda p: (p.stat().st_mtime, p.name))
+    names = [p.stem for p in pending]
+    if job_id not in names:
+        return None
+    return names.index(job_id) + len(list(_dir(root, "running").glob("*.json")))
+
+
+def recover(root: Path) -> list[BuildResult]:
+    """After a worker restart: a job found running was cut off mid-way, so it is reported as failed."""
+    prepare(root)
+    lost = []
+    for path in _dir(root, "running").glob("*.json"):
+        try:
+            job = BuildJob.model_validate_json(path.read_text(encoding="utf-8"))
+        except ValueError:
+            path.unlink(missing_ok=True)
+            continue
+        result = BuildResult(
+            job=job.id, project=job.project, version=job.version, ok=False, error="worker restarted during the build"
+        )
+        finish(root, result)
+        lost.append(result)
+    return lost
+
+
+HEARTBEAT = "worker.json"
+HEARTBEAT_STALE_SECONDS = 30.0
+
+
+def beat(root: Path, busy: str = "") -> None:
+    _write_atomic(root / QUEUE / HEARTBEAT, json.dumps({"at": time.time(), "busy": busy}))
+
+
+def worker_alive(root: Path, now: float | None = None) -> bool:
+    try:
+        at = float(json.loads((root / QUEUE / HEARTBEAT).read_text(encoding="utf-8"))["at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return (now if now is not None else time.time()) - at < HEARTBEAT_STALE_SECONDS

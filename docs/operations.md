@@ -7,6 +7,7 @@
 - выгружает четыре базы (`lunagpt`, `litellm`, `langfuse`, `openwebui`) в `/data/backups/lunagpt/<база>-<дата>.dump`;
 - проверяет каждую выгрузку;
 - восстанавливает семейную базу во временную и сверяет число людей;
+- складывает папку проектов CAD (`/data/cad-projects`, без очереди задач) в `cad-projects-<дата>.tar.gz` и проверяет, что в архиве есть проекты;
 - копирует свежий набор на Pi в `~/backups/lunagpt`.
 
 На этом компьютере хранятся 14 копий, на Pi 7.
@@ -62,7 +63,16 @@ docker exec -i lunagpt-postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d lunagpt
 docker compose start core luna-assistant
 ```
 
-Если умер весь диск `/data`, файлы берутся с Pi, а Postgres поднимается заново через `docker compose up -d postgres`.
+Проекты CAD восстанавливаются распаковкой архива; служба `luna-cad` на это время останавливается:
+
+```bash
+docker stop luna-cad
+archive=$(ls -1t /data/backups/lunagpt/cad-projects-*.tar.gz | head -1)
+tar -xzf "$archive" -C /data/cad-projects
+docker start luna-cad
+```
+
+Если умер весь диск `/data`, сначала `scripts/cad-runtime.sh` (FreeCAD, Blender и пустая папка проектов), затем архив. Файлы берутся с Pi, а Postgres поднимается заново через `docker compose up -d postgres`.
 
 ## Удаление данных
 

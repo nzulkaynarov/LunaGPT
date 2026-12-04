@@ -17,6 +17,12 @@ fi
 docker compose build --quiet migrate
 docker tag lunagpt-core:local "lunagpt-core:$sha"
 
+# The CAD worker runs only where scripts/cad-runtime.sh has installed FreeCAD and Blender.
+if [ -d "${CAD_RUNTIME_DIR:-/data/luna-cad/runtime}/freecad" ]; then
+  docker compose --profile cad build --quiet luna-cad
+  docker compose --profile cad up -d luna-cad
+fi
+
 healthy() {
   local since=$1 i
   for i in $(seq 1 30); do

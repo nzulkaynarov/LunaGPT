@@ -147,6 +147,55 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # ============================================================================
+  # 9. CAD worker (FreeCAD + Blender for the "Проекты" section of Luna)
+  # ============================================================================
+  # Runs model scripts written by a language model, so it gets no network, a read-only root and only
+  # the projects folder to write to. FreeCAD and Blender come from scripts/cad-runtime.sh; the profile
+  # keeps hosts without them working: `docker compose --profile cad up -d luna-cad`.
+  luna-cad:
+    profiles: ["cad"]
+    build:
+      context: .
+      dockerfile: deploy/cad/Dockerfile
+    image: lunagpt-cad:local
+    container_name: luna-cad
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # A build needs about 2 GB (measured 2026-12-04). Under a global shortage it goes before Luna
+    # (-500) and after the tests of development sessions (1000).
+    mem_limit: 4g
+    oom_score_adj: 300
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${CAD_RENDER_GID:-990}"
+    volumes:
+      - type: bind
+        source: ${CAD_RUNTIME_DIR:-/data/luna-cad/runtime}/freecad
+        target: /opt/freecad
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CAD_RUNTIME_DIR:-/data/luna-cad/runtime}/blender
+        target: /opt/blender
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CAD_PROJECTS_DIR:-/data/cad-projects}
+        target: /data/cad-projects
+        bind:
+          create_host_path: false
+
 volumes:
   # Open WebUI was removed on 2026-11-13; its volume and the openwebui database keep the old chats.
   open-webui-data:
