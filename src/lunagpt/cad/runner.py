@@ -12,11 +12,17 @@ LIMIT_SECONDS = 20 * 60  # with the queue: a run itself takes seconds
 
 
 async def run_script(
-    root: Path, script: str, poll: float = POLL_SECONDS, limit: float = LIMIT_SECONDS
+    root: Path,
+    script: str,
+    poll: float = POLL_SECONDS,
+    limit: float = LIMIT_SECONDS,
+    title: str = "",
+    author: str = "",
+    code: str = "",
 ) -> tuple[RunResult, list[bytes]]:
     """The measurements and the pictures of one run. A worker that never answers gives a failed result
     with the reason, so whoever asked can say so instead of waiting forever."""
-    job = RunJob(script=script)
+    job = RunJob(script=script, title=title, author=author, code=code)
     jobs.submit(root, job)
     started = time.monotonic()
     while True:
@@ -33,6 +39,17 @@ async def run_script(
         except OSError:
             continue
     return result, looks
+
+
+def pages_of(root: Path, result: RunResult) -> list[bytes]:
+    """The pages of a run's drawings as pictures, for whoever looks them over."""
+    pages = []
+    for page in result.paper.pages:
+        try:
+            pages.append((root / page).read_bytes())
+        except OSError:
+            continue
+    return pages
 
 
 async def probe_script(

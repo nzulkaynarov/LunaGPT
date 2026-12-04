@@ -1,25 +1,29 @@
 """Runs inside FreeCAD, imported by run_freecad.py: turns a model and the engineer's wishes into the data
-of its drawings. Only the standard library and FreeCAD.
+of its drawings. Only the standard library and FreeCAD. Laying the data out on paper is eskd.py's work.
 
 Whoever will cut and assemble the piece must find every part and see where it goes. So the data has
 three layers, and only the first is the engineer's to plan:
 
-- sheets: the views the engineer asked for, each with the dimension chains a maker needs, e.g. the
-  elevation of a kitchen wall with the widths of its modules. In the model script:
+- sheets: the views the engineer asked for, each with the sizes a maker needs, e.g. the elevation of a
+  kitchen wall with the widths of its modules. In the model script:
 
-      sheet("Развёртка стены А")
+      sheet("Стена А")
       view("front", parts=["Тумба 1", "Тумба 2"])       # or parts=None for everything
       dim((0, 0, 0), (600, 0, 0))                        # between two points of the model, in mm
       dim((0, 0, 0), (0, 0, 720), side="left")
+      label((300, 0, 400), "Ниша под духовку")          # a note on a leader
 
-- positions: identical parts are one line of the specification with a quantity, and get one number;
-  every view marks the parts it shows with their numbers. Nobody plans this: it follows from the model.
-- details: each unique part drawn alone, flat, with its sizes and its holes. Also automatic.
+- positions: identical parts are one line of the specification with a quantity, and get one number. A
+  view marks a position only where one of its parts can really be seen, so a shelf behind a door is not
+  "shown" by a view of the closed cabinet. Nobody plans this: it follows from the model.
+- details: a part that is not a plain rectangle or disc is drawn alone with its sizes and holes. Also
+  automatic; detail(name) lets the engineer add the sizes only it knows the meaning of.
 
 A script that asks for no sheets still gets the three standard views with overall sizes, so a model
 never goes out without drawings.
 """
 
+import math
 import re
 from typing import Any
 
@@ -44,23 +48,50 @@ LOOK_TITLES = {
     "top": "Вид сверху",
     "iso": "Общий вид",
 }
-SIDES = ("below", "above", "left", "right")
+SIDES = ("auto", "below", "above", "left", "right", "along")
 CURVE_STEP_MM = 0.3
-MAX_VIEWS = 24
+MAX_VIEWS = 40
 MAX_DIMS_PER_VIEW = 40
+MAX_LABELS_PER_VIEW = 12
+MAX_ITEMS = 60
+MAX_REQUIREMENTS = 12
 SAME_MM = 0.5  # parts whose sizes agree this closely are the same part of the specification
+PLATE_VOLUME = 0.01  # a plate's volume is its largest face times its thickness, this closely
+OUTLINE_AREA = 0.002  # and a plain rectangle or disc fills its own outline this closely
+FACING = 0.2  # a face looks at the viewer when its normal leans towards the eye at least this much
+FACES_TRIED = 4  # faces of one part tried when looking for a spot the viewer can see
+# Where on a face to look, as fractions of its two parameters: the middle first, then around it.
+SPOTS = ((0.5, 0.5), (0.2, 0.5), (0.8, 0.5), (0.5, 0.2), (0.5, 0.8), (0.2, 0.2), (0.8, 0.8), (0.0, 0.5), (0.35, 0.5))
+RAYS_PER_PART = 8
+MAX_STOPS = 10  # corners and holes dimensioned along one side of a plate before the chain is unreadable
+
+
+def _new_view(look: str, parts: list[str] | None, title: str, hidden: bool) -> dict[str, Any]:
+    return {"look": look, "parts": parts, "title": title, "hidden": hidden, "dims": [], "labels": []}
 
 
 class Drafting:
-    """What the model script asked to be drawn; filled by sheet(), view() and dim()."""
+    """What the model script asked to be drawn; filled by sheet(), view(), dim() and the rest."""
 
     def __init__(self) -> None:
         self.sheets: list[dict[str, Any]] = []
+        self.details: dict[str, dict[str, Any]] = {}  # part name -> the sizes and notes asked for it
+        self.items: list[dict[str, Any]] = []
+        self.requirements: list[str] = []
+        self._target: dict[str, Any] | None = None
 
     def sheet(self, title: str) -> None:
         self.sheets.append({"title": str(title)[:80], "views": []})
+        self._target = None
 
-    def view(self, look: str = "front", parts: list[str] | None = None, title: str = "") -> None:
+    def view(
+        self,
+        look: str = "front",
+        parts: list[str] | None = None,
+        title: str = "",
+        hidden: bool = False,
+        hide: list[str] | None = None,
+    ) -> None:
         if look not in LOOKS:
             raise ValueError(f"view: look {look!r} is unknown; choose from {sorted(LOOKS)}")
         if not self.sheets:
@@ -68,19 +99,45 @@ class Drafting:
         if sum(len(s["views"]) for s in self.sheets) >= MAX_VIEWS:
             raise ValueError(f"too many views: at most {MAX_VIEWS}")
         names = None if parts is None else [str(p) for p in parts]
-        self.sheets[-1]["views"].append({"look": look, "parts": names, "title": str(title)[:60], "dims": []})
+        self._target = _new_view(look, names, str(title)[:60], bool(hidden))
+        self._target["hide"] = [str(word) for word in hide or []]
+        self.sheets[-1]["views"].append(self._target)
+
+    def detail(self, name: str) -> None:
+        """What follows (dim, label) goes onto the drawing of this one part."""
+        self._target = self.details.setdefault(str(name), _new_view("flat", [str(name)], "", True))
 
     def dim(
-        self, a: tuple[float, float, float], b: tuple[float, float, float], side: str = "below", row: int = 0
+        self, a: tuple[float, float, float], b: tuple[float, float, float], side: str = "auto", row: int = 0
     ) -> None:
-        if not self.sheets or not self.sheets[-1]["views"]:
-            raise ValueError("dim: call view(...) first; a size belongs to a view")
+        if self._target is None:
+            raise ValueError("dim: call view(...) or detail(...) first; a size belongs to a view")
         if side not in SIDES:
             raise ValueError(f"dim: side {side!r} is unknown; choose from {list(SIDES)}")
-        dims = self.sheets[-1]["views"][-1]["dims"]
+        dims = self._target["dims"]
         if len(dims) >= MAX_DIMS_PER_VIEW:
             raise ValueError(f"too many sizes on one view: at most {MAX_DIMS_PER_VIEW}")
         dims.append({"a": [float(v) for v in a], "b": [float(v) for v in b], "side": side, "row": max(0, int(row))})
+
+    def label(self, point: tuple[float, float, float], text: str) -> None:
+        if self._target is None:
+            raise ValueError("label: call view(...) or detail(...) first; a note belongs to a view")
+        labels = self._target["labels"]
+        if len(labels) >= MAX_LABELS_PER_VIEW:
+            raise ValueError(f"too many notes on one view: at most {MAX_LABELS_PER_VIEW}")
+        labels.append({"at": [float(v) for v in point], "text": str(text)[:60]})
+
+    def item(self, name: str, quantity: float = 1, note: str = "") -> None:
+        """Something bought, not made: hinges, screws, legs. It goes into the specification."""
+        if len(self.items) >= MAX_ITEMS:
+            raise ValueError(f"too many bought items: at most {MAX_ITEMS}")
+        self.items.append({"name": str(name)[:80], "quantity": quantity, "note": str(note)[:40]})
+
+    def require(self, text: str) -> None:
+        """One line of the technical requirements printed on the first sheet."""
+        if len(self.requirements) >= MAX_REQUIREMENTS:
+            raise ValueError(f"too many requirements: at most {MAX_REQUIREMENTS}")
+        self.requirements.append(str(text)[:200])
 
 
 def body(shape: Any) -> Any:
@@ -92,12 +149,21 @@ def body(shape: Any) -> Any:
     return max(solids, key=lambda solid: solid.Volume)
 
 
+def curve_of(edge: Any) -> str:
+    """What kind of line an edge is. The seam of a sphere and other degenerate edges have no curve at
+    all, and asking for it raises."""
+    try:
+        return str(edge.Curve.__class__.__name__)
+    except Exception:
+        return ""
+
+
 def own_axes(shape: Any) -> list[Any]:
     """A part's own three directions: across its largest flat face, along its longest straight edge, and
     the third square to both. A board cut at an angle or pierced off-centre keeps the directions it was
     sawn in; the axes of inertia, used when a part has no flat face, drift with every hole."""
     flat = [face for face in shape.Faces if face.Surface.__class__.__name__ == "Plane"]
-    straight = [edge for edge in shape.Edges if edge.Curve.__class__.__name__ == "Line" and edge.Length > 1e-6]
+    straight = [edge for edge in shape.Edges if curve_of(edge) == "Line" and edge.Length > 1e-6]
     if flat and straight:
         across = max(flat, key=lambda face: face.Area).normalAt(0, 0)
         for edge in sorted(straight, key=lambda e: e.Length, reverse=True):
@@ -127,7 +193,7 @@ def _frame(look: str) -> tuple[Any, Any, Any]:
 def _lines(edges: list[Any], x0: float, y0: float) -> list[list[list[float]]]:
     found = []
     for edge in edges:
-        if edge.Curve.__class__.__name__ == "Line":
+        if curve_of(edge) == "Line":
             points = [v.Point for v in edge.Vertexes]
         else:
             points = edge.discretize(Deflection=CURVE_STEP_MM)
@@ -166,122 +232,361 @@ def _stem(name: str) -> str:
     return stem.strip() or name
 
 
+def common_name(names: list[str]) -> str:
+    """What to call parts that are the same but were named apart, as «Тумба 1 боковина» and «Тумба 2
+    боковина» are: the words all the names share. Parts that share none are listed by their own words."""
+    split = [re.findall(r"[^\s,;]+", name) for name in names]
+    shared = [word for word in split[0] if not re.search(r"\d", word) and all(word in other for other in split[1:])]
+    if shared and len(names) > 1:
+        text = " ".join(shared)
+    else:
+        own = []
+        for words in split:
+            kept = " ".join(w for w in words if not re.search(r"\d", w) and not w.endswith(".")) or " ".join(words)
+            if kept not in own:
+                own.append(kept)
+        text = " / ".join(own[:3])
+    return text[:1].upper() + text[1:]
+
+
 def positions(made: list[dict[str, Any]], sizes: list[list[float]]) -> tuple[list[dict[str, Any]], list[int]]:
-    """Identical parts as one line with a quantity. Returns the lines, numbered from 1 in the order the
+    """Identical parts as one line with a quantity, whatever they were called: whoever cuts them needs
+    to know there are eight of this board, not which cabinet each goes to. The same means the same own
+    size, material, volume and number of faces. Returns the lines, numbered from 1 in the order the
     parts first appear, and for every part the number of its line."""
     lines: list[dict[str, Any]] = []
     of_part: list[int] = []
     for part, size in zip(made, sizes, strict=True):
         true = sorted(size, reverse=True)
+        shape = part["obj"].Shape
+        volume, faces = shape.Volume, len(shape.Faces)
         found = None
         for line in lines:
-            same_size = all(abs(a - b) <= SAME_MM for a, b in zip(line["size_mm"], true, strict=True))
-            if same_size and line["material"] == part["material"] and line["stem"] == _stem(part["name"]):
+            if (
+                all(abs(a - b) <= SAME_MM for a, b in zip(line["size_mm"], true, strict=True))
+                and line["material"] == part["material"]
+                and line["bought"] == part.get("bought", False)
+                and line["faces"] == faces
+                and abs(line["volume"] - volume) <= 0.001 * max(volume, 1.0)
+            ):
                 found = line
                 break
         if found is None:
             found = {
                 "position": len(lines) + 1,
-                "name": _stem(part["name"]),
-                "stem": _stem(part["name"]),
                 "material": part["material"],
+                "bought": bool(part.get("bought", False)),
                 "size_mm": [round(v, 1) for v in true],
                 "quantity": 0,
                 "first": len(of_part),
+                "names": [],
+                "faces": faces,
+                "volume": volume,
             }
             lines.append(found)
         found["quantity"] += 1
+        found["names"].append(part["name"])
         of_part.append(found["position"])
+    for line in lines:
+        line["name"] = common_name(sorted(set(line["names"]), key=line["names"].index))
     return lines, of_part
 
 
-def _detail(shape: Any) -> dict[str, Any] | None:
-    """One part drawn alone, flat: seen along its thinnest side, its long side along the sheet."""
-    try:
-        axes = own_axes(shape)
-        sizes = extents(shape, axes)
-    except Exception:
-        return None
-    order = sorted(range(3), key=lambda i: sizes[i], reverse=True)
-    right, up = App.Vector(axes[order[0]]), App.Vector(axes[order[1]])
-    eye = right.cross(up)
-    drawn = _project([shape], right, up, eye)
+def round_holes(shape: Any, across: Any) -> list[dict[str, Any]]:
+    """Round holes that go through a plate square to its face: where their centres are and how wide."""
+    found: dict[tuple[float, float, float, float], dict[str, Any]] = {}
+    solid = body(shape)
+    for face in shape.Faces:
+        if face.Surface.__class__.__name__ != "Cylinder":
+            continue
+        u0, u1, v0, v1 = face.ParameterRange
+        axis, radius = face.Surface.Axis, face.Surface.Radius
+        if abs(axis.dot(across)) < 0.999:
+            continue
+        middle = face.Surface.Center + axis * ((v0 + v1) / 2)
+        if solid.isInside(middle, 1e-3, False):
+            continue  # a rod or a rounded corner, not a hole
+        key = (round(radius, 2), round(middle.x, 1), round(middle.y, 1), round(middle.z, 1))
+        entry = found.setdefault(key, {"at": middle, "diameter_mm": round(radius * 2, 2), "turn": 0.0})
+        entry["turn"] += abs(u1 - u0)
+    return [hole for hole in found.values() if hole["turn"] > 2 * math.pi - 0.01]
+
+
+def kind_of(shape: Any) -> dict[str, Any]:
+    """What a maker needs to be told about a part. A plate is cut from sheet or bar: one flat view and
+    its thickness say everything. A plain rectangle or disc needs no drawing at all, only its sizes in
+    the specification (ГОСТ 2.109-73, п. 2.1 а). Anything else is drawn."""
+    axes = own_axes(shape)
+    sizes = extents(shape, axes)
+    flat = [face for face in shape.Faces if face.Surface.__class__.__name__ == "Plane"]
+    volume = shape.Volume or 1.0
+    area = max((face.Area for face in flat), default=0.0)
+    plate = bool(flat) and abs(volume - area * sizes[2]) <= PLATE_VOLUME * volume
+    outline = "other"
+    if plate and len(shape.Faces) == 6 and abs(area - sizes[0] * sizes[1]) <= OUTLINE_AREA * area:
+        outline = "rectangle"
+    elif plate and len(shape.Faces) == 3 and abs(area - math.pi * sizes[0] * sizes[1] / 4) <= OUTLINE_AREA * area:
+        outline = "disc"
+    return {"axes": axes, "sizes": sizes, "plate": plate, "outline": outline}
+
+
+def _seen_at(index: int, chosen: list[int], shapes: list[Any], boxes: list[Any], eye: Any, reach: float) -> Any:
+    """A spot on this part that the viewer really sees: on a face turned towards the eye, with no other
+    part of the view between it and the eye. None when the part is hidden in this view. Several spots
+    of a face are tried, since the middle of a drawer front is just where its handle sits and the
+    middle of a round leg's side may look away."""
+    tried = 0
+    for face in sorted(shapes[index].Faces, key=lambda f: f.Area, reverse=True)[:FACES_TRIED]:
+        u0, u1, v0, v1 = face.ParameterRange
+        for fu, fv in SPOTS:
+            try:
+                u, v = u0 + (u1 - u0) * fu, v0 + (v1 - v0) * fv
+                point, normal = face.valueAt(u, v), face.normalAt(u, v)
+                if normal.dot(eye) < FACING or not face.isInside(point, 0.01, True):
+                    continue
+                ray = Part.makeLine(point + eye * 0.5, point + eye * reach)
+            except Exception:  # noqa: S112 - a spot that cannot be asked is simply not a candidate
+                continue
+            tried += 1
+            around = ray.BoundBox
+            around.enlarge(0.5)
+            if not any(
+                other != index and boxes[other].intersect(around) and shapes[other].distToShape(ray)[0] < 0.01
+                for other in chosen
+            ):
+                return point
+            if tried >= RAYS_PER_PART:
+                return None
+    return None
+
+
+def _drawn(
+    shapes: list[Any], frame: tuple[Any, Any, Any], asked: dict[str, Any], overall: bool = True
+) -> tuple[dict[str, Any], Any] | None:
+    """Some shapes seen in a frame, with the sizes and notes asked for them brought onto the sheet.
+    Also returns how a point of the model lands on this view."""
+    right, up, eye = frame
+    drawn = _project(shapes, right, up, eye)
     if drawn is None:
         return None
-    drawn.pop("origin")
-    drawn["thickness_mm"] = round(sizes[order[2]], 1)
-    return drawn
+    x0, y0 = drawn.pop("origin")
+
+    def flat(point: Any) -> list[float]:
+        vector = App.Vector(*point)
+        return [round(vector.dot(right) - x0, 2), round(vector.dot(up) - y0, 2)]
+
+    dims = []
+    for dim in asked["dims"]:
+        a, b = flat(dim["a"]), flat(dim["b"])
+        side = dim["side"]
+        if side == "auto":
+            side = "below" if abs(a[0] - b[0]) >= abs(a[1] - b[1]) else "left"
+        if side == "along":
+            value = math.hypot(a[0] - b[0], a[1] - b[1])
+        else:
+            value = abs(a[0] - b[0]) if side in ("below", "above") else abs(a[1] - b[1])
+        if value > 0.05:
+            dims.append({"a": a, "b": b, "side": side, "row": dim["row"], "value": round(value, 1)})
+    if not dims and overall and asked["look"] != "iso":  # nothing asked: at least the overall sizes
+        width, height = drawn["size"]
+        dims = [
+            {"a": [0, 0], "b": [width, 0], "side": "below", "row": 0, "value": round(width, 1)},
+            {"a": [0, 0], "b": [0, height], "side": "left", "row": 0, "value": round(height, 1)},
+        ]
+    if not asked.get("hidden"):
+        drawn["hidden"] = []
+    drawn.update(
+        look=asked["look"],
+        title=asked["title"],
+        dims=dims,
+        labels=[{"at": flat(label["at"]), "text": label["text"]} for label in asked["labels"]],
+        marks=[],
+    )
+    return drawn, flat
+
+
+def _flat_face(shape: Any, across: Any) -> Any:
+    """The largest flat face of a plate that lies square to its thickness."""
+    flat = [
+        face
+        for face in shape.Faces
+        if face.Surface.__class__.__name__ == "Plane" and abs(face.normalAt(0, 0).dot(across)) > 0.999
+    ]
+    return max(flat, key=lambda face: face.Area) if flat else None
+
+
+def _stops(shape: Any, across: Any, flat: Any, width: float, height: float) -> tuple[list[float], list[float]]:
+    """Where a plate's outline turns and where its openings are, measured from its left and bottom
+    edges: the corners of the outline and of every cut-out, and the centres of round holes. With the
+    overall sizes these are what whoever cuts the plate marks out. The far edge is left to the overall
+    size, so no chain closes; an outline with more stops than a sheet can carry gets none."""
+    face = _flat_face(shape, across)
+    if face is None:
+        return [], []
+    points = []
+    for wire in face.Wires:
+        for edge in wire.Edges:
+            if curve_of(edge) == "Circle" and len(edge.Vertexes) == 1:
+                points.append(flat(edge.Curve.Center))
+            else:
+                points += [flat(vertex.Point) for vertex in edge.Vertexes]
+    xs = sorted({round(x, 1) for x, _ in points if 0.5 < x < width - 0.5})
+    ys = sorted({round(y, 1) for _, y in points if 0.5 < y < height - 0.5})
+    return (xs if len(xs) <= MAX_STOPS else []), (ys if len(ys) <= MAX_STOPS else [])
+
+
+def _solid_spot(shape: Any, across: Any, right: Any, up: Any) -> Any:
+    """A point of a plate's face that is material, not an opening: where the note of its thickness points."""
+    face = _flat_face(shape, across)
+    if face is None:
+        return None
+    box = extents(shape, [right, up])
+    points = shape.tessellate(max(0.5, shape.BoundBox.DiagonalLength / 300))[0]
+    low = (min(p.dot(right) for p in points), min(p.dot(up) for p in points))
+    level = face.CenterOfMass.dot(across)
+    for fx, fy in ((0.3, 0.6), (0.7, 0.4), (0.5, 0.5), (0.15, 0.5), (0.85, 0.5), (0.5, 0.15), (0.5, 0.85)):
+        point = right * (low[0] + box[0] * fx) + up * (low[1] + box[1] * fy) + across * level
+        if face.isInside(point, 0.01, True):
+            return (point.x, point.y, point.z)
+    return None
+
+
+def _turned(axis: Any) -> Any:
+    """An axis pointing the way of the model's own +X, +Y or +Z, whichever it runs along most."""
+    strongest = max((axis.x, axis.y, axis.z), key=abs)
+    return axis if strongest >= 0 else axis * -1
+
+
+def _detail(shape: Any, kind: dict[str, Any], asked: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The drawing of one part. A plate is seen flat, its long side along the sheet, with its overall
+    sizes and its holes placed from the left and bottom edges. Any other part is shown as it stands in
+    the model, from the front, from above and from the left."""
+    asked = asked or _new_view("flat", None, "", True)
+    if not kind["plate"]:
+        views = []
+        for look in ("front", "top", "left"):
+            wanted = asked if look == "front" else _new_view(look, None, "", True)
+            found = _drawn([shape], _frame(look), {**wanted, "look": look, "hidden": True})
+            if found is not None:
+                views.append(found[0])
+        return views
+    axes, sizes = kind["axes"], kind["sizes"]
+    right, up = (axes[0], axes[1]) if sizes[0] >= sizes[1] else (axes[1], axes[0])
+    # Turned the way the part lies in the model, so "left" and "bottom" mean what they do there.
+    right, up = _turned(App.Vector(right)), _turned(App.Vector(up))
+    found = _drawn([shape], (right, up, right.cross(up)), {**asked, "look": "flat"}, overall=False)
+    if found is None:
+        return []
+    view, flat = found
+    width, height = view["size"]
+    xs, ys = _stops(shape, axes[2], flat, width, height)
+    auto = []
+    for stops, side in ((xs, "below"), (ys, "left")):
+        chain = [0.0, *stops]
+        for start, end in zip(chain, chain[1:], strict=False):
+            a, b = ([start, 0], [end, 0]) if side == "below" else ([0, start], [0, end])
+            auto.append({"a": a, "b": b, "side": side, "row": 0, "value": round(end - start, 1)})
+    auto.append({"a": [0, 0], "b": [width, 0], "side": "below", "row": 1 if xs else 0, "value": round(width, 1)})
+    auto.append({"a": [0, 0], "b": [0, height], "side": "left", "row": 1 if ys else 0, "value": round(height, 1)})
+    for dim in view["dims"]:  # the engineer's own sizes go outside the automatic ones
+        if dim["side"] in ("below", "left"):
+            dim["row"] += 2 if (xs if dim["side"] == "below" else ys) else 1
+    view["dims"] = [*auto, *view["dims"]]
+    by_width: dict[float, list[list[float]]] = {}
+    for hole in round_holes(shape, axes[2]):
+        by_width.setdefault(hole["diameter_mm"], []).append(flat(hole["at"]))
+    for diameter, places in sorted(by_width.items()):
+        text = f"Ø{diameter:g}".replace(".", ",")
+        view["labels"].append({"at": places[0], "text": text if len(places) == 1 else f"{len(places)} отв. {text}"})
+    solid = _solid_spot(shape, axes[2], right, up)
+    if solid is not None:  # ГОСТ 2.307-2011, п. 5.57, рисунок 78: the thickness of a part drawn in one view
+        thickness = f"{round(sizes[2], 1):g}".replace(".", ",")
+        view["labels"].append({"at": flat(solid), "text": f"s{thickness}"})
+    view["thickness_mm"] = round(sizes[2], 1)
+    return [view]
 
 
 def build(drafting: Drafting, made: list[dict[str, Any]], true_sizes: list[list[float]]) -> dict[str, Any]:
     """Everything the sheets need: the views with their sizes and position marks, the specification
-    lines, and a flat drawing of each unique part."""
+    lines, and a drawing of each part that needs one."""
     lines, of_part = positions(made, true_sizes)
+    shapes = [part["obj"].Shape for part in made]
+    boxes = [shape.BoundBox for shape in shapes]
+    reach = Part.makeCompound(shapes).BoundBox.DiagonalLength + 10
     by_name: dict[str, list[int]] = {}
     for index, part in enumerate(made):
         by_name.setdefault(part["name"], []).append(index)
-    asked = drafting.sheets or [
-        {"title": LOOK_TITLES[look], "views": [{"look": look, "parts": None, "title": "", "dims": []}]}
-        for look in ("front", "left", "top")
+        by_name.setdefault(_stem(part["name"]), []).append(index)
+    asked_sheets = drafting.sheets or [
+        {"title": "Общий вид", "views": [_new_view(look, None, "", False) for look in ("front", "top", "left")]}
     ]
     sheets = []
-    for sheet in asked:
-        views = []
+    drawn_by_engineer: set[int] = set()
+    for sheet in asked_sheets:
+        views, shown_here, whole = [], set(), False
         for view in sheet["views"]:
             chosen = list(range(len(made)))
             if view["parts"] is not None:
-                chosen = [i for name in view["parts"] for i in by_name.get(name, [])]
                 unknown = [name for name in view["parts"] if name not in by_name]
                 if unknown:
                     raise ValueError(f"view: no such parts: {unknown[:5]}")
-            right, up, eye = _frame(view["look"])
-            drawn = _project([made[i]["obj"].Shape for i in chosen], right, up, eye)
-            if drawn is None:
+                chosen = sorted({i for name in view["parts"] for i in by_name[name]})
+            hide = view.get("hide") or []
+            chosen = [i for i in chosen if not any(word in made[i]["name"] for word in hide)]
+            if not chosen:
+                raise ValueError(f"view {view['title'] or view['look']!r}: nothing is left to show")
+            whole = whole or len(chosen) == len(made)
+            frame = _frame(view["look"])
+            found = _drawn([shapes[i] for i in chosen], frame, view)
+            if found is None:
                 continue
-            x0, y0 = drawn.pop("origin")
-
-            def flat(point: Any, right: Any = right, up: Any = up, x0: float = x0, y0: float = y0) -> list[float]:
-                vector = App.Vector(*point)
-                return [round(vector.dot(right) - x0, 2), round(vector.dot(up) - y0, 2)]
-
-            dims = []
-            for dim in view["dims"]:
-                a, b = flat(dim["a"]), flat(dim["b"])
-                along = 0 if dim["side"] in ("below", "above") else 1
-                value = abs(a[along] - b[along])
-                if value > 0.05:
-                    dims.append({"a": a, "b": b, "side": dim["side"], "row": dim["row"], "value": round(value, 1)})
-            if not dims and view["look"] != "iso":  # nothing asked: at least the overall sizes of what is seen
-                width, height = drawn["size"]
-                dims = [
-                    {"a": [0, 0], "b": [width, 0], "side": "below", "row": 0, "value": round(width, 1)},
-                    {"a": [0, 0], "b": [0, height], "side": "left", "row": 0, "value": round(height, 1)},
-                ]
+            drawn, flat = found
+            drawn["title"] = view["title"] or LOOK_TITLES[view["look"]]
+            drawn["whole"] = len(chosen) == len(made)
             marks: dict[int, list[float]] = {}
-            for i in chosen:  # one mark per specification line, on the first of its parts in this view
-                centre = made[i]["obj"].Shape.BoundBox.Center
-                marks.setdefault(of_part[i], flat((centre.x, centre.y, centre.z)))
-            drawn.update(
-                look=view["look"],
-                title=view["title"] or LOOK_TITLES[view["look"]],
-                dims=dims,
-                marks=[{"position": position, "at": at} for position, at in sorted(marks.items())],
-            )
+            for i in chosen:  # one mark per specification line, on the first of its parts that is seen
+                if of_part[i] in marks:
+                    continue
+                point = _seen_at(i, chosen, shapes, boxes, frame[2], reach)
+                if point is not None:
+                    marks[of_part[i]] = flat(point)
+            drawn["marks"] = [{"position": position, "at": at} for position, at in sorted(marks.items())]
+            shown_here |= {of_part[i] for i in chosen}
             views.append(drawn)
-        if views:
-            sheets.append({"title": sheet["title"], "views": views})
+        if not views:
+            continue
+        entry: dict[str, Any] = {"title": sheet["title"], "views": views}
+        if not whole and len(shown_here) == 1:  # a sheet about one part is that part's own drawing
+            entry["detail_of"] = next(iter(shown_here))
+            drawn_by_engineer.add(entry["detail_of"])
+            for drawn in views:
+                drawn["marks"] = []
+        sheets.append(entry)
     details = []
     for line in lines:
-        drawn = _detail(made[line["first"]]["obj"].Shape)
-        if drawn is not None:
-            details.append({"position": line["position"], **drawn})
+        kind = kind_of(shapes[line["first"]])
+        line["plate"] = kind["plate"]
+        line["drawn"] = kind["outline"] == "other" and not line["bought"]
+        line["outline"] = kind["outline"]
+        if not line["drawn"] or line["position"] in drawn_by_engineer:
+            continue
+        named = (line["name"], *line["names"], *(_stem(name) for name in line["names"]))
+        asked = next((drafting.details[name] for name in named if name in drafting.details), None)
+        views = _detail(shapes[line["first"]], kind, asked)
+        if views:
+            details.append({"position": line["position"], "views": views})
+        else:
+            line["drawn"] = False
+    unknown = [name for name in drafting.details if name not in by_name]
+    if unknown:
+        raise ValueError(f"detail: no such parts: {unknown[:5]}")
     for line in lines:
-        line.pop("stem")
-        line.pop("first")
-    seen = {mark["position"] for sheet in sheets for view in sheet["views"] for mark in view["marks"]}
+        for key in ("first", "names", "faces", "volume"):
+            line.pop(key)
     return {
         "sheets": sheets,
         "specification": lines,
+        "items": drafting.items,
+        "requirements": drafting.requirements,
         "details": details,
-        "positions_not_shown": sorted(set(range(1, len(lines) + 1)) - seen),
     }

@@ -90,7 +90,7 @@ async def test_the_engineer_builds_looks_and_the_checker_decides() -> None:
     first = models.text(0)
     assert "Квадратное бетонное кашпо" in first and "1. Вверху 400 × 400 мм, высота 450 мм" in first
     assert "В работу не входит: поддон" in first and "concrete-casting: Отливка из бетона" in first
-    assert models.calls[0][2] == ["run_model", "read_skill", "finish"]
+    assert models.calls[0][2] == ["run_model", "read_skill", "finish", "see_drawings"]
     for forbidden in ("panel(", "ЛДСП", "шкаф"):  # no craft is built into the engineer itself
         assert forbidden not in engineer.ENGINEER_PROMPT
     # after a run it gets the kernel's numbers and the three pictures
@@ -334,3 +334,87 @@ async def test_the_purpose_is_part_of_the_contract_and_the_result_says_what_it_i
     assert "От макета и декорации не требуй того, что нужно настоящей вещи" in engineer.CHECKER_PROMPT
     finish_tool: dict[str, Any] = engineer.ENGINEER_TOOLS[2]
     assert set(finish_tool["function"]["parameters"]["required"]) >= {"fit_for", "not_fit_for"}
+
+
+# ----------------------------------------------------------------- documentation is part of the work
+
+
+def drawn(not_shown: list[str] | None = None, error: str = "") -> RunResult:
+    result = ran()
+    result.paper = jobs.Paper(
+        file="" if error else ".work/j/drawings.pdf", pages=[] if error else [".work/j/page-1.png"], positions=3,
+        sheets=[{"document": "Сборочный чертёж", "title": "Общий вид", "scale": "1:10"}],
+        not_shown=not_shown or [], drawn=["2 Полка"], plain=2, error=error,
+    )  # fmt: skip
+    return result
+
+
+def sheets_of(result: RunResult) -> list[bytes]:
+    return [b"page-1", b"page-2"] if result.paper.pages else []
+
+
+async def test_the_checker_judges_the_sheets_as_someone_who_must_build_from_them() -> None:
+    models = Models(call_of("run_model", script="v"), FINISH, verdict("yes", "yes", "yes", "no", "yes"), FINISH,
+                    verdict("yes", "yes", "yes", "yes", "yes"))  # fmt: skip
+    outcome = await engineer.design(models, CONTRACT, Worker(drawn()), {}, SKILLS, pages=sheets_of)
+    assert outcome.accepted and outcome.reviews == 1
+    points = [v.point for v in outcome.verdicts]
+    assert points[:2] == CONTRACT.criteria and points[2:5] == engineer.DOC_POINTS
+    assert points[-1] == engineer.DOC_FOUND and outcome.verdicts[-1].evidence == "все 3 позиций отмечены"
+    asked = models.text(2)  # the checker's first call: the sheets are there, and the points about them
+    assert "Листы документации, 2 из 2:" in asked and asked.count("data:image/png;base64") == 5
+    assert "5. Листы читаются" in asked and "4. По документации можно изготовить каждую деталь" in asked
+    back = models.text(3)  # what the engineer hears: which point about the drawings was refused
+    assert "По документации можно изготовить каждую деталь" in back and "замер 4" in back
+    for rule in ("Прямоугольная деталь без чертежа — это норма", "Назови лист и что именно не так"):
+        assert rule in engineer.CHECKER_PROMPT
+
+
+async def test_a_part_nobody_can_find_on_the_drawings_fails_the_work_without_asking_a_model() -> None:
+    models = Models(call_of("run_model", script="v"), FINISH, verdict(*["yes"] * 5), FINISH, verdict(*["yes"] * 5))
+    lost = drawn(not_shown=["3 Полка"])
+    outcome = await engineer.design(models, CONTRACT, Worker(lost), {}, SKILLS, max_reviews=1, pages=sheets_of)
+    assert not outcome.accepted
+    found = outcome.verdicts[-1]
+    assert (found.point, found.met, found.evidence) == (engineer.DOC_FOUND, "no", "не видны: 3 Полка")
+    told = json.loads(engineer.facts(lost))["drawings"]  # and the engineer saw it after the run, before finishing
+    assert told["positions_not_visible_on_any_view"] == ["3 Полка"]
+    assert told["sheets"] == ["Сборочный чертёж — Общий вид — 1:10"] and told["parts_with_own_drawing"] == ["2 Полка"]
+
+
+async def test_drawings_that_could_not_be_made_are_a_failure_not_a_silence() -> None:
+    models = Models(call_of("run_model", script="v"), FINISH, verdict("yes", "yes"))
+    broken = drawn(error="ValueError: the views do not fit a sheet even at 1:100")
+    outcome = await engineer.design(models, CONTRACT, Worker(broken), {}, SKILLS, max_reviews=0, pages=sheets_of)
+    assert not outcome.accepted
+    assert (outcome.verdicts[-1].point, outcome.verdicts[-1].met) == (engineer.DOC_MADE, "no")
+    assert json.loads(engineer.facts(broken))["drawings"] == {"error": broken.paper.error}
+    assert len(outcome.verdicts) == 5  # no sheets, so no points about them were put to the checker
+
+
+async def test_the_engineer_may_look_at_its_own_sheets_before_finishing() -> None:
+    models = Models(call_of("run_model", script="v"), call_of("see_drawings"), FINISH, verdict(*["yes"] * 5))
+    outcome = await engineer.design(models, CONTRACT, Worker(drawn()), {}, SKILLS, pages=sheets_of)
+    assert outcome.accepted and outcome.rounds == 1  # looking is not a run
+    after = models.calls[2][1]
+    assert after[-2]["content"] == "Листов: 2. Они в следующем сообщении."
+    assert json.dumps(after[-1], ensure_ascii=False).count("data:image/png;base64") == 2
+    for rule in ("Каждая позиция должна быть видна хотя бы на одном виде", "Фасады не показаны", "bought=True"):
+        assert rule in engineer.ENGINEER_PROMPT
+    nothing = Models(call_of("see_drawings"), call_of("run_model", script="v"), FINISH, verdict("yes", "yes"))
+    await engineer.design(nothing, CONTRACT, Worker(), {}, SKILLS, pages=sheets_of)
+    assert nothing.calls[1][1][-1]["content"] == "Листов нет."
+
+
+def test_the_norms_the_engineer_reads_name_their_sources() -> None:
+    by_name = {skill.name: skill for skill in skills.all_skills()}
+    furniture, drawings = by_name["furniture-norms"].body, by_name["drawing-norms"].body
+    for source in ("ГОСТ 13025.1-85", "ГОСТ 16371-2014", "ГОСТ 19882", "ГОСТ IEC 60335-2-31-2014"):
+        assert source in furniture
+    for label in ("**НОРМА**", "**ПРОИЗВОДИТЕЛЬ**", "**ПРАКТИКА**", "**РАСЧЁТ**"):
+        assert label in furniture
+    assert "850–900 мм" in furniture and "не более 5 мм на 1 м" in furniture
+    for source in ("ГОСТ 2.307-2011", "ГОСТ 2.109, п. 2.1 а", "ГОСТ 2.305-2008", "ГОСТ 2.316-2008", "п. 4.13"):
+        assert source in drawings
+    assert "furniture-norms" in by_name["cabinet-sheet-goods"].body  # craft defers to the norms, not to memory
+    assert "850" not in by_name["cabinet-sheet-goods"].body

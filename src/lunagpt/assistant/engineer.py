@@ -46,6 +46,8 @@ CallFn = Callable[
 ]
 # Run a model script through the CAD worker: the measurements and the pictures.
 RunFn = Callable[[str], Awaitable[tuple[RunResult, list[bytes]]]]
+# The pages of a run's drawings as pictures.
+PagesFn = Callable[[RunResult], list[bytes]]
 # Take a measurement on the model a run left behind: (the run's folder, a measuring script) -> what it printed.
 ProbeFn = Callable[[str, str], Awaitable[str]]
 
@@ -139,13 +141,41 @@ ENGINEER_PROMPT = """Ты инженер-конструктор. Тебе даю
 - Размеры держи в переменных в начале скрипта.
 - Цвет и материал задавай такими, как в договоре: по ним изделие узнают на картинке.
 
+Документация. По модели система сама выпускает комплект по нормам ЕСКД на листах А4: сборочный чертёж, \
+спецификацию и чертежи деталей. Рамку, основную надпись, масштаб, линии, стрелки, номера позиций, \
+спецификацию и чертежи деталей с отверстиями и вырезами она делает сама; одинаковые детали сама сводит в одну \
+позицию. Твоя часть — в том же скрипте сказать, что должен увидеть тот, кто будет изготавливать и собирать:
+
+    sheet("Название листа")                        # новый лист сборочного чертежа
+    view("front", parts=None, hide=[], title="")   # вид: front, back, left, right, top, iso
+    dim((x1, y1, z1), (x2, y2, z2), side="below")  # размер между двумя точками модели
+    label((x, y, z), "текст")                      # надпись на выноске
+    detail("Название детали")                      # дальше dim и label идут на чертёж этой детали
+    item("Петля накладная", 4)                     # покупное, чего нет в модели
+    require("Кромки облицевать кромкой")           # строка технических требований
+    show(shape, name, ..., bought=True)            # деталь модели, которую покупают готовой
+
+- view: parts — точные названия деталей, которые показать (None — все); hide — куски названий, которые скрыть. \
+front смотрит на перёд изделия (со стороны −Y), right — со стороны +X, left — со стороны −X, top — сверху.
+- dim: side="below" и "above" дают размер по горизонтали листа, "left" и "right" — по вертикали, "along" — \
+настоящую длину наклонного отрезка. Точки бери из тех же переменных, по которым строил модель.
+- Каждая позиция должна быть видна хотя бы на одном виде. Деталь, закрытая другой, показанной не считается: \
+дай ещё вид, где закрывающие детали скрыты, и подпиши его: title="Вид спереди. Фасады не показаны".
+- На видах давай размеры для сборки: габариты, ширины и шаг секций, высоты полок и ярусов, привязки. Каждый \
+размер — один раз, без повтора на другом виде. На одном виде система подписывает столько позиций, сколько \
+читается; остальные ищет на следующих видах.
+- Без sheet и view система даст три стандартных вида с габаритами. Для вещи сложнее одной детали этого мало.
+- Нормы оформления и приёмы — в навыке drawing-norms.
+
 Как работать:
 - Вызывай run_model со скриптом. В ответ придут замеры ядра (габариты, размеры и положение деталей, \
-пересечения) и картинки модели с трёх сторон. Сверь их с договором по пунктам и исправляй.
+пересечения), картинки модели с трёх сторон и раздел drawings: какие листы вышли, в каком масштабе и какие \
+позиции не видны ни на одном виде. Сверь с договором по пунктам и исправляй. Сами листы покажет see_drawings: \
+посмотри их перед finish.
 - Если задача из области, по которой есть навык, прочитай его через read_skill: там знания ремесла. Навыки \
 ничего не запрещают; если навыка нет, работай от общих принципов.
 - Когда модель соответствует договору, вызови finish. После этого работу проверит независимый контролёр по \
-тем же замерам и картинкам. Что он не примет, вернётся тебе на исправление.
+тем же замерам и картинкам и посмотрит листы документации. Что он не примет, вернётся тебе на исправление.
 - Пункт, который выполнить не удалось, не прячь: в finish скажи об этом прямо.
 
 Навыки:
@@ -201,6 +231,14 @@ ENGINEER_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "see_drawings",
+            "description": "Показать листы документации последнего выполненного скрипта.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
 ]
 
 CHECKER_PROMPT = """Ты независимый контролёр. Тебе дают договор с пунктами приёмки, отчёт геометрического ядра \
@@ -226,6 +264,13 @@ App, Part, math. Напечатай результат через print. Нап�
 - Суди по назначению из договора. От макета и декорации не требуй того, что нужно настоящей вещи.
 - То, чего не видно и нет в замерах после твоих измерений, — unclear. «Наверное, есть» — тоже unclear.
 - Если есть фото-образец, сравни с ним то, о чём договорились: состав, пропорции, цвета.
+
+Документация. Если тебе дали листы (сборочный чертёж, спецификация, чертежи деталей), последние пункты \
+списка — о них. Суди их глазами того, кто будет по этим листам резать и собирать, и не знает ничего, кроме \
+них. Прямоугольная деталь без чертежа — это норма: её размеры и материал стоят в спецификации (пометка БЧ). \
+Размеры на сборочном чертеже справочные, повторять на нём размеры каждой детали не нужно. Отказывай, когда \
+детали не найти на видах, когда не хватает размеров, чтобы поставить деталь на место или вырезать её, когда \
+надписи налезают друг на друга так, что их не прочесть. Назови лист и что именно не так.
 
 Закончи вызовом verdict: по одному ответу на каждый пункт, в том же порядке."""
 
@@ -264,6 +309,18 @@ VERDICT_TOOL = {
 }
 NO_INTERSECTIONS = "Детали не проходят друг сквозь друга"
 SOUND = "Геометрия каждой детали цельная и без ошибок"
+# Documentation is part of every piece that someone will make: the checker judges these on the sheets...
+DOC_POINTS = [
+    "По сборочному чертежу понятно, как собрать изделие: видно, где стоит каждая деталь, и есть размеры, "
+    "по которым её ставят",
+    "По документации можно изготовить каждую деталь: размеры простых деталей есть в спецификации, у остальных "
+    "на чертеже хватает размеров",
+    "Листы читаются: размеры, номера позиций и надписи не налезают друг на друга так, что их не разобрать",
+]
+# ...and these the worker answers itself.
+DOC_MADE = "Комплект чертежей выпущен"
+DOC_FOUND = "Каждая позиция спецификации отмечена номером на сборочном чертеже"
+MAX_PAGES_SHOWN = 10
 
 
 def _part_facts(part: Any) -> dict[str, Any]:
@@ -293,6 +350,17 @@ def facts(result: RunResult) -> str:
         shown["parts_not_listed"] = len(result.parts) - MAX_PARTS_SHOWN
     if not result.pairs_checked:
         shown["intersections"] = "not checked: too many parts"
+    paper = result.paper
+    if paper.error:
+        shown["drawings"] = {"error": paper.error}
+    elif paper.file:
+        shown["drawings"] = {
+            "sheets": [" — ".join(part for part in sheet.values() if part) for sheet in paper.sheets],
+            "positions": paper.positions,
+            "positions_not_visible_on_any_view": paper.not_shown,
+            "parts_with_own_drawing": paper.drawn,
+            "plain_parts_listed_in_specification_only": paper.plain,
+        }
     return json.dumps(shown, ensure_ascii=False)
 
 
@@ -314,6 +382,15 @@ def measured_verdicts(result: RunResult) -> list[Verdict]:
         )
     broken = [p.name for p in result.parts if not p.valid]
     verdicts.append(Verdict(SOUND, "no" if broken else "yes", ", ".join(broken[:8]) or "ядро: все детали корректны"))
+    paper = result.paper
+    if paper.error:
+        verdicts.append(Verdict(DOC_MADE, "no", paper.error))
+    elif paper.file:
+        lost = paper.not_shown
+        found = f"все {paper.positions} позиций отмечены"
+        verdicts.append(
+            Verdict(DOC_FOUND, "no" if lost else "yes", "не видны: " + "; ".join(lost[:12]) if lost else found)
+        )
     return verdicts
 
 
@@ -324,11 +401,16 @@ async def check(
     looks: list[bytes],
     meta: dict[str, Any],
     probe: ProbeFn | None = None,
+    pages: list[bytes] | None = None,
 ) -> list[Verdict]:
-    """The checker's answer to every point of the contract, plus the two the kernel answers itself. It
-    may measure the model for itself first. A point it skipped, or could not be asked about, is
-    "unclear": never silently passed."""
-    content: list[dict[str, Any]] = [{"type": "text", "text": "Договор:\n" + contract.text()}]
+    """The checker's answer to every point of the contract, to the points about the drawings when it is
+    given their pages, plus what the kernel and the worker answer themselves. It may measure the model
+    for itself first. A point it skipped, or could not be asked about, is "unclear": never silently
+    passed."""
+    criteria = [*contract.criteria, *(DOC_POINTS if pages else [])]
+    numbered = "\n".join(f"{n}. {point}" for n, point in enumerate(criteria, start=1))
+    agreed = contract.text() + ("\n\nВсе пункты приёмки по порядку:\n" + numbered if pages else "")
+    content: list[dict[str, Any]] = [{"type": "text", "text": "Договор:\n" + agreed}]
     if contract.photo is not None:
         content += [
             {"type": "text", "text": "Фото-образец от человека:"},
@@ -336,6 +418,10 @@ async def check(
         ]
     content += [{"type": "text", "text": "Отчёт ядра:\n" + facts(result)}]
     content += [{"type": "text", "text": "Модель спереди слева, спереди справа и сверху:"}, *_images(looks)]
+    if pages:
+        shown = pages[:MAX_PAGES_SHOWN]
+        note = f"Листы документации, {len(shown)} из {len(pages)}:"
+        content += [{"type": "text", "text": note}, *_images(shown)]
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": CHECKER_PROMPT.format(measures=MAX_MEASURES)},
         {"role": "user", "content": content},
@@ -371,7 +457,7 @@ async def check(
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         logger.warning("the checker failed: %s", type(exc).__name__)
     verdicts = []
-    for number, criterion in enumerate(contract.criteria, start=1):
+    for number, criterion in enumerate(criteria, start=1):
         met, evidence = answers.get(number, ("unclear", "контролёр не ответил по этому пункту"))
         verdicts.append(Verdict(criterion, met, evidence))
     return [*verdicts, *measured_verdicts(result)]
@@ -398,6 +484,7 @@ async def design(
     max_reviews: int = MAX_REVIEWS,
     on_round: Callable[[int, RunResult], None] | None = None,
     probe: ProbeFn | None = None,
+    pages: PagesFn | None = None,
 ) -> Outcome:
     """Build what the contract describes and have it checked. Always returns an outcome with the checker's
     report when anything was built, so a result that falls short is shown as such, not hidden or passed."""
@@ -425,6 +512,7 @@ async def design(
             break
         messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
         pictures: list[bytes] = []
+        sheets: list[bytes] = []
         for tool_call in calls:
             name = tool_call["function"]["name"]
             raw = tool_call["function"].get("arguments")
@@ -435,6 +523,9 @@ async def design(
                 reply = body or "Такого навыка нет. Работай от общих принципов."
                 if body:
                     outcome.skills_read.append(str(args.get("name")).strip())
+            elif name == "see_drawings":
+                sheets = pages(outcome.result)[:MAX_PAGES_SHOWN] if pages and outcome.result else []
+                reply = f"Листов: {len(sheets)}. Они в следующем сообщении." if sheets else "Листов нет."
             elif name == "run_model":
                 outcome.rounds += 1
                 script = str(args.get("script") or "")
@@ -455,7 +546,8 @@ async def design(
                 if outcome.result is None:
                     reply = "Проверять нечего: ни один скрипт не выполнился. Вызови run_model."
                 else:
-                    outcome.verdicts = await check(call, contract, outcome.result, outcome.looks, meta, probe)
+                    paper = pages(outcome.result) if pages else None
+                    outcome.verdicts = await check(call, contract, outcome.result, outcome.looks, meta, probe, paper)
                     if outcome.accepted or outcome.reviews >= max_reviews:
                         finished = True
                         reply = "Принято." if outcome.accepted else "Проверка закончена."
@@ -466,9 +558,13 @@ async def design(
         if pictures:
             look = [{"type": "text", "text": "Модель спереди слева, спереди справа и сверху. Сверь с договором."}]
             messages.append({"role": "user", "content": [*look, *_images(pictures)]})
+        if sheets:
+            seen = [{"type": "text", "text": "Листы документации. Смотри глазами того, кто будет по ним делать."}]
+            messages.append({"role": "user", "content": [*seen, *_images(sheets)]})
     if not finished and outcome.result is not None:
         # Out of rounds, or the engineer's model fell silent: what exists is still judged, never assumed.
-        outcome.verdicts = await check(call, contract, outcome.result, outcome.looks, meta, probe)
+        paper = pages(outcome.result) if pages else None
+        outcome.verdicts = await check(call, contract, outcome.result, outcome.looks, meta, probe, paper)
         outcome.note = outcome.note or "инженер не закончил за отведённое число попыток"
     return outcome
 

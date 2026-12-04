@@ -7,10 +7,12 @@ is this checkout, mounted over the copy in the image, so a stale image cannot hi
     uv run pytest tests/test_cad_live.py        # rebuild the image only after editing deploy/cad/Dockerfile
 """
 
+import json
 import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from ezdxf.filemanagement import readfile
@@ -172,6 +174,39 @@ show(leg, "Ножка", color=(0.2, 0.2, 0.2))
 """,
     "broken": "import nothing_like_this\n",
     "nothing": "x = Part.makeBox(1, 1, 1)\n",
+    "closed": "CABINET",
+    "opened": "CABINET"
+    + """
+sheet("Тумба")
+view("front", title="Вид спереди")
+dim((0, 0, 0), (W, 0, 0))
+dim((0, 0, 0), (0, 0, H), side="left")
+sheet("Тумба внутри")
+view("front", hide=["Дверь", "Ручка"], title="Вид спереди. Дверь не показана")
+dim((0, 0, 0), (0, 0, 300), side="left")
+detail("Полка")
+label((T + 84, 100, 300), "под провод")
+item("Петля накладная", 2, "с доводчиком")
+require("Кромки облицевать кромкой.")
+""",
+}
+# A cabinet whose door hides what is inside: two sides named apart, two shelves, one of them drilled.
+RUNS = {
+    case: script.replace(
+        "CABINET",
+        """
+W, D, H, T = 600, 400, 900, 16
+show(Part.makeBox(T, D, H), "Тумба 1 боковина левая", material="ЛДСП 16 мм")
+show(Part.makeBox(T, D, H, App.Vector(W - T, 0, 0)), "Тумба 1 боковина правая", material="ЛДСП 16 мм")
+show(Part.makeBox(W - 2 * T, D, T, App.Vector(T, 0, 0)), "Дно", material="ЛДСП 16 мм")
+show(Part.makeBox(W - 2 * T, D, T, App.Vector(T, 0, H - T)), "Крышка", material="ЛДСП 16 мм")
+shelf = Part.makeBox(W - 2 * T, D - 20, T, App.Vector(T, 20, 300))
+show(shelf.cut(Part.makeCylinder(4, T, App.Vector(100, 100, 300))), "Полка", material="ЛДСП 16 мм")
+show(Part.makeBox(W, 18, H, App.Vector(0, -18, 0)), "Дверь", material="МДФ 18 мм")
+show(Part.makeBox(12, 10, 120, App.Vector(W - 50, -28, 400)), "Ручка", material="металл", bought=True)
+""",
+    )
+    for case, script in RUNS.items()
 }
 
 
@@ -276,3 +311,50 @@ def test_a_measurement_of_ones_own_reads_the_model_and_cannot_change_it(
     assert outside is not None and not outside.ok and "no model to measure" in outside.error
     wrong = jobs.take_probe(root, "wrong")
     assert wrong is not None and not wrong.ok and "KeyError" in wrong.error
+
+
+def _drawing(runs: dict[str, tuple[RunResult, Path]], case: str) -> dict[str, Any]:
+    result, root = runs[case]
+    assert result.ok, result.error
+    loaded: dict[str, Any] = json.loads((root / result.folder / "drawing.json").read_text(encoding="utf-8"))
+    return loaded
+
+
+def test_identical_parts_are_one_position_whatever_they_were_called(runs: dict[str, tuple[RunResult, Path]]) -> None:
+    lines = {line["name"]: line for line in _drawing(runs, "closed")["specification"]}
+    assert lines["Тумба боковина"]["quantity"] == 2 and lines["Тумба боковина"]["size_mm"] == [900.0, 400.0, 16.0]
+    assert lines["Дно / Крышка"]["quantity"] == 2  # the same board, though nothing in the names says so
+    assert not lines["Тумба боковина"]["drawn"] and lines["Дно / Крышка"]["outline"] == "rectangle"
+    assert lines["Полка"]["drawn"]  # it has a hole: someone must be told where
+    assert lines["Ручка"]["bought"] and not lines["Ручка"]["drawn"]
+
+
+def test_a_part_behind_another_is_not_shown_until_a_view_uncovers_it(runs: dict[str, tuple[RunResult, Path]]) -> None:
+    closed, _ = runs["closed"]
+    assert closed.paper.not_shown == ["3 Полка"]  # the door, the sides and the top are all in the way
+    opened, root = runs["opened"]
+    assert opened.paper.not_shown == [] and opened.paper.error == ""
+    kinds = [sheet["document"] for sheet in opened.paper.sheets]
+    assert kinds == ["Сборочный чертёж", "Сборочный чертёж", "Спецификация", "Чертёж детали"]
+    assert opened.paper.sheets[1]["title"] == "Тумба внутри" and opened.paper.drawn == ["3 Полка"]
+    assert (root / opened.paper.file).read_bytes().startswith(b"%PDF")
+    assert len(opened.paper.pages) == 4
+    assert all((root / page).read_bytes().startswith(b"\x89PNG") for page in opened.paper.pages)
+
+
+def test_a_drilled_plate_is_drawn_flat_with_its_hole_placed_from_two_edges(
+    runs: dict[str, tuple[RunResult, Path]],
+) -> None:
+    drawing = _drawing(runs, "opened")
+    (detail,) = drawing["details"]
+    (flat,) = detail["views"]
+    assert flat["size"] == [568.0, 380.0]
+    sizes = {(d["side"], d["row"], d["value"]) for d in flat["dims"]}
+    # The hole is 84 mm from the left end and 80 mm from the front edge; the overall sizes stand outside.
+    assert sizes == {("below", 0, 84.0), ("left", 0, 80.0), ("below", 1, 568.0), ("left", 1, 380.0)}
+    assert {label["text"] for label in flat["labels"]} == {"Ø8", "s16", "под провод"}
+    assert drawing["items"] == [{"name": "Петля накладная", "quantity": 2, "note": "с доводчиком"}]
+    assert drawing["requirements"] == ["Кромки облицевать кромкой."]
+    inside = drawing["sheets"][1]["views"][0]
+    assert inside["title"] == "Вид спереди. Дверь не показана" and not inside["whole"]
+    assert {mark["position"] for mark in inside["marks"]} >= {1, 2, 3}
