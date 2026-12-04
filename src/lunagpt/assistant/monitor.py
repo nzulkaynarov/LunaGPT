@@ -3,6 +3,8 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
@@ -11,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from lunagpt.assistant import access
 from lunagpt.assistant.pi_client import PiClient, PiConflictError, PiNotFoundError, PiUnavailableError
 from lunagpt.assistant.telegram import send_long
+from lunagpt.cad import gate
+from lunagpt.config import settings
 
 logger = logging.getLogger("lunagpt.assistant.monitor")
 
@@ -104,13 +108,24 @@ async def watch_family(bot: Bot, pi: PiClient, session_factory: async_sessionmak
         await asyncio.sleep(FAMILY_SYNC_INTERVAL_SECONDS)
 
 
+def apply_owner_settings(answer: dict[str, Any], root: Path | None = None) -> None:
+    """What the owner chose in HomeSec for this PC, put in force here: who goes first, a CAD build or
+    the rest. A failure to write it must not stop the heartbeats."""
+    try:
+        if gate.apply_choice(root or Path(settings.cad_projects_dir), answer.get("cad_priority")):
+            logger.info("CAD priority is now %r", answer.get("cad_priority"))
+    except OSError as exc:
+        logger.warning("could not apply the CAD priority: %s", type(exc).__name__)
+
+
 async def send_heartbeats(pi: PiClient, session_factory: async_sessionmaker[AsyncSession]) -> None:
     """Prove to the Pi that Luna is alive and share who to tell if it stops."""
     while True:
         try:
             async with session_factory() as db:
                 members = await access.list_members(db)
-            await pi.heartbeat([m.telegram_id for m in members])
+            answer = await pi.heartbeat([m.telegram_id for m in members])
+            apply_owner_settings(answer)
         except (PiUnavailableError, PiConflictError, PiNotFoundError) as exc:
             logger.warning("heartbeat failed: %s", type(exc).__name__)
         await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)

@@ -2516,3 +2516,11 @@ async def test_an_answer_with_a_new_lists_name_reaches_the_lists_of_family_only(
         answer.assert_not_awaited()
     else:
         instance.lists.name_from_reply.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_returns_what_the_pi_answered() -> None:
+    answer = {"status": "ok", "cad_priority": "cad"}
+    assert await _pi_client(lambda request: httpx.Response(200, json=answer)).heartbeat([1]) == answer
+    # an answer that is not an object carries no settings
+    assert await _pi_client(lambda request: httpx.Response(200, json=["ok"])).heartbeat([1]) == {}

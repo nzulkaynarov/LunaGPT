@@ -5,7 +5,7 @@ Two documents share one look, so the album is the sketch grown up:
 
 - the sketch, made before the person agrees: the overview sheet and each view on its own page;
 - the album, made after: a cover with the realistic picture, more pictures, the same view pages, the
-  cut list for a cutting shop, the shopping list, the assembly steps and what the files are for.
+  cut list for a cutting shop, the shopping list and the assembly steps.
 
 Every page says which sheet of how many it is. Views come from FreeCAD as lines (in_freecad.py), so
 they print sharp at any size; only the realistic pictures are raster.
@@ -42,18 +42,9 @@ FAINT = colors.Color(0.62, 0.62, 0.62)
 ROWS_PER_PAGE = 26
 VIEW_TITLES = {"front": "Вид спереди", "side": "Вид сбоку", "top": "Вид сверху", "iso": "Объёмный вид"}
 NOT_A_SPECIALIST = (
-    "Проект составлен автоматически и не заменяет профильного специалиста. Перед покупкой материалов и "
-    "сборкой, а для нагруженных и детских изделий обязательно, проконсультируйтесь с мебельщиком или инженером."
+    "Перед покупкой материалов покажите проект мебельщику или инженеру: он заметит то, чего не видно на бумаге."
 )
 ESTIMATE = "Количество крепежа и листов примерное: его считают по стыкам модели, цех уточнит раскрой."
-FILES_HELP = (
-    ("…_albom.pdf", "этот альбом: напечатать и взять с собой в цех и в магазин"),
-    ("…_spec.csv", "список деталей таблицей: открыть в Excel, отправить в цех на распил"),
-    ("dxf/…", "контур каждой детали для станка, если цех их принимает"),
-    ("….step", "точная 3D-модель для инженера"),
-    ("….usdz", "3D для iPhone и iPad: сохранить в «Файлы», открыть, нажать «AR» и примерить на месте"),
-    ("….glb", "3D для Android и для просмотра в браузере"),
-)
 
 
 def _fonts() -> None:
@@ -455,13 +446,7 @@ def album_pdf(
         [10, 64, 52, 26, 26, 36, 36, 15],
         "Кромка: на сколько длинных и коротких сторон детали её клеят. Отдайте этот лист в цех на распил и кромление.",
     )
-    _lines(book, "Что купить", [*shopping_lines(kit), "", ESTIMATE], numbered=False)
+    _lines(book, "Что купить", [*shopping_lines(kit), "", ESTIMATE, NOT_A_SPECIALIST], numbered=False)
     if assembly:
         _lines(book, "Порядок сборки", assembly, numbered=True)
-    _lines(
-        book,
-        "Файлы проекта",
-        [*(f"{name} — {what}" for name, what in FILES_HELP), "", NOT_A_SPECIALIST],
-        numbered=False,
-    )
     return book.write(path, "Альбом проекта")

@@ -1,6 +1,8 @@
 """Who goes first when the server is loaded: the CAD job or everything else.
 
-The owner's switch has two positions, kept in one small file on the projects volume:
+The owner's switch is in HomeSec («🖥 Сервер» → «⚡ Приоритет ПК»). Luna gets the choice in the answer
+to its heartbeat and writes it to one small file on the projects volume, which the worker reads. Two
+positions:
 
 - "cad":    a build starts at once, whatever else is running;
 - "others": a build waits until the server has room (free memory and an idle enough processor),
@@ -36,6 +38,15 @@ def mode(root: Path) -> Mode:
 def set_mode(root: Path, value: Mode) -> None:
     (root / QUEUE).mkdir(parents=True, exist_ok=True)
     (root / QUEUE / MODE_FILE).write_text(value, encoding="utf-8")
+
+
+def apply_choice(root: Path, value: object) -> bool:
+    """Put the owner's choice from HomeSec in force here; True when it changed something. An absent or
+    unknown value is ignored, and so is a host where the projects folder does not exist."""
+    if value not in ("cad", "others") or not root.is_dir() or mode(root) == value:
+        return False
+    set_mode(root, "cad" if value == "cad" else "others")
+    return True
 
 
 def available_gb(meminfo: str) -> float:

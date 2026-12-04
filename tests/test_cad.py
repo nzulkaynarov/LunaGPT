@@ -11,6 +11,7 @@ from ezdxf.filemanagement import new as new_dxf
 from pypdf import PdfReader
 from reportlab.lib.units import mm
 
+from lunagpt.assistant import monitor
 from lunagpt.cad import gate, jobs, naming, sheets, store
 from lunagpt.cad.dxf_check import outline_problem
 from lunagpt.cad.jobs import BuildJob, BuildResult, Check, Contact, Part, Requirements
@@ -217,6 +218,33 @@ def test_nothing_waits_forever_and_an_unreadable_load_is_no_reason_to_wait(tmp_p
     assert gate.wait_for_turn(tmp_path, 12, broken, server.sleep, lambda: 0.0) == 0
 
 
+def test_the_owners_choice_from_homesec_is_put_in_force(tmp_path: Path) -> None:
+    jobs.prepare(tmp_path)
+    assert gate.apply_choice(tmp_path, "cad") and gate.mode(tmp_path) == "cad"
+    assert not gate.apply_choice(tmp_path, "cad")  # already so: nothing is rewritten
+    for nothing in (None, "", "turbo", 1):  # an older HomeSec sends no choice; an unknown one is ignored
+        assert not gate.apply_choice(tmp_path, nothing) and gate.mode(tmp_path) == "cad"
+    assert gate.apply_choice(tmp_path, "others") and gate.mode(tmp_path) == "others"
+    assert not gate.apply_choice(tmp_path / "no-cad-here", "cad")  # a host without the CAD part
+    assert not (tmp_path / "no-cad-here").exists()
+
+
+def test_heartbeat_answer_sets_the_priority_and_a_write_failure_is_survived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs.prepare(tmp_path)
+    monitor.apply_owner_settings({"status": "ok", "cad_priority": "cad"}, tmp_path)
+    assert gate.mode(tmp_path) == "cad"
+    monitor.apply_owner_settings({"status": "ok"}, tmp_path)  # an older HomeSec
+    assert gate.mode(tmp_path) == "cad"
+
+    def refuse(root: Path, value: str) -> None:
+        raise PermissionError(root)
+
+    monkeypatch.setattr(gate, "set_mode", refuse)
+    monitor.apply_owner_settings({"cad_priority": "others"}, tmp_path)  # logged, not raised
+
+
 # --- the kit -------------------------------------------------------------------------------------
 
 
@@ -367,9 +395,9 @@ def test_album_adds_the_cut_list_the_shopping_list_the_steps_and_the_caveat(
     steps = ["Соедините дно с боковинами.", "Прибейте заднюю стенку."]
     count = sheets.album_pdf(path, INFO, DRAWING, [], CABINET, kit(CABINET, JOINTS), steps)
     pages = _pages(path)
-    assert count == len(pages) == 10
+    assert count == len(pages) == 9
     titles = ["Проект", "Общий лист", "Объёмный вид", "Вид спереди", "Вид сбоку", "Вид сверху",
-              "Список деталей для цеха", "Что купить", "Порядок сборки", "Файлы проекта"]  # fmt: skip
+              "Список деталей для цеха", "Что купить", "Порядок сборки"]  # fmt: skip
     for title, text in zip(titles, pages, strict=True):
         assert title in text
     assert "Автор: Мария" in pages[0] and "Деталей: 7" in pages[0]
@@ -378,7 +406,8 @@ def test_album_adds_the_cut_list_the_shopping_list_the_steps_and_the_caveat(
     assert "Конфирмат (евровинт) 7×50 мм и столько же заглушек в цвет: 12 шт." in pages[7]
     assert "ЛДСП 16 мм: 2 лист(а)" in pages[7] and "примерное" in pages[7]
     assert "1. Соедините дно с боковинами." in pages[8] and "2. Прибейте заднюю стенку." in pages[8]
-    assert "проконсультируйтесь с мебельщиком или инженером" in pages[9] and ".usdz" in pages[9]
+    assert "покажите проект мебельщику или инженеру" in pages[7]  # the caveat is one line, where the money is spent
+    assert not [p for p in pages if ".usdz" in p or ".step" in p]  # no list of files: it only puzzles a beginner
 
 
 def test_a_long_cut_list_and_long_steps_flow_onto_more_pages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -392,7 +421,7 @@ def test_a_long_cut_list_and_long_steps_flow_onto_more_pages(tmp_path: Path, mon
     assert len(lists) == 2 and "продолжение, строки 27–29" in lists[1]
     assert len([p for p in pages if "Порядок сборки" in p]) >= 2
     assert f"Лист {len(pages)} из {len(pages)}" in pages[-1]
-    assert "12. Очень длинный шаг" in " ".join(pages)  # nothing was cut off at a page end
+    assert "12. Очень длинный шаг" in pages[-1]  # nothing was cut off at a page end
 
 
 def test_shopping_list_leaves_out_what_the_piece_does_not_need() -> None:

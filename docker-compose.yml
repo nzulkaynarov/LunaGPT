@@ -130,6 +130,11 @@ services:
     command: ["python3", "-m", "lunagpt.assistant"]
     healthcheck:
       disable: true
+    # The CAD projects folder, shared with the luna-cad worker and the owner's desktop as one group.
+    group_add:
+      - "${CAD_PROJECTS_GID:-1000}"
+    volumes:
+      - ${CAD_PROJECTS_DIR:-/data/cad-projects}:/data/cad-projects
     environment:
       - LITELLM_ENDPOINT=http://litellm:4000/v1/chat/completions
       - LITELLM_EMBEDDINGS_ENDPOINT=http://litellm:4000/v1/embeddings

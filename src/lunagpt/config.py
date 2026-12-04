@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     # The service account's JSON key, on one line; empty keeps Google Calendar off.
     luna_google_service_account: str = ""
 
+    # The CAD projects folder shared with the luna-cad worker; absent on a host without the CAD part.
+    cad_projects_dir: str = "/data/cad-projects"
+
     # Langfuse: the gateway writes every model call there; Luna adds feedback scores and evaluations,
     # and reads the week back for the owner's report. Empty keys keep all of that off.
     langfuse_host: str = "http://localhost:3001"

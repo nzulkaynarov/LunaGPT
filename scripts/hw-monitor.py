@@ -39,7 +39,7 @@ DISKS = os.environ.get("HW_MONITOR_DISKS", "/,/data").split(",")
 SERVICES = os.environ.get(
     "HW_MONITOR_SERVICES",
     "docker:luna-assistant,docker:lunagpt-gateway,docker:lunagpt-postgres,docker:lunagpt-langfuse,"
-    "docker:lunagpt-searxng,systemd:ollama",
+    "docker:lunagpt-searxng,docker:luna-cad,systemd:ollama",
 ).split(",")
 BACKUPS = {
     "luna": Path(os.environ.get("LUNAGPT_BACKUP_DIR", "/data/backups/lunagpt")),
