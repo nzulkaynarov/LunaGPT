@@ -39,7 +39,13 @@ class BuildJob(BaseModel):
     script: str  # the model, written against the helpers in in_freecad.py
     requirements: Requirements = Field(default_factory=Requirements)
     decor: str = "white"
-    quality: Literal["sketch", "final"] = "sketch"  # a flat three-view sheet, or realistic pictures and 3D files
+    # "sketch": the A4 sketch with the views drawn as lines, seconds; "final": the album with realistic
+    # pictures and the 3D files, minutes. The expensive one runs after the person agreed to the sketch.
+    quality: Literal["sketch", "final"] = "sketch"
+    title: str = ""  # the project's name as the person sees it, for the printed pages
+    author: str = ""  # whose project it is, as Luna calls the person; printed on every page
+    summary: str = ""  # one or two plain sentences about the piece
+    assembly: list[str] = Field(default_factory=list)  # the assembly steps, for the album
     created: float = Field(default_factory=time.time)
 
 

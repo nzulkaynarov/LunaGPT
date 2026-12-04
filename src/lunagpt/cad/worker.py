@@ -16,10 +16,10 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from lunagpt.cad import gate, jobs, naming, store
+from lunagpt.cad import gate, jobs, naming, sheets, store
 from lunagpt.cad.dxf_check import outline_problem
 from lunagpt.cad.jobs import BuildJob, BuildResult, Check, Contact, Part
-from lunagpt.cad.kit import cut_list_csv
+from lunagpt.cad.kit import cut_list_csv, kit
 from lunagpt.cad.materials import DECORS, DEFAULT_DECOR, SHEETS
 
 logger = logging.getLogger("lunagpt.cad.worker")
@@ -30,6 +30,9 @@ BLENDER = os.environ.get("CAD_BLENDER", "/opt/blender/blender")
 HERE = Path(__file__).parent
 FREECAD_TIMEOUT_SECONDS = 180
 BLENDER_TIMEOUT_SECONDS = 900
+PDFTOPPM = os.environ.get("CAD_PDFTOPPM", "pdftoppm")
+PREVIEW_DPI = 110  # the first page of a document as a picture for the chat
+UTC_OFFSET_HOURS = int(os.environ.get("CAD_UTC_OFFSET_HOURS", "5"))  # the family's clock, for the date on a page
 IDLE_SECONDS = 1.0
 PHOTO_VIEWS = 3
 
@@ -111,11 +114,29 @@ def build(root: Path, job: BuildJob) -> BuildResult:
     return _closed(folder, result, started)
 
 
+def _info(job: BuildJob, result: BuildResult) -> sheets.Info:
+    decor = DECORS.get(job.decor, DECORS[DEFAULT_DECOR])
+    boards = [p.material for p in result.parts if SHEETS[p.material].decorated]
+    board = SHEETS[max(set(boards), key=boards.count)].title if boards else ""
+    return sheets.Info(
+        title=job.title or job.project,
+        project=job.project,
+        version=job.version,
+        date=time.strftime("%d.%m.%Y", time.gmtime(job.created + UTC_OFFSET_HOURS * 3600)),
+        width_mm=result.measured["width_mm"],
+        height_mm=result.measured["height_mm"],
+        depth_mm=result.measured["depth_mm"],
+        decor=", ".join(part for part in (board, decor.title.lower()) if part),
+        summary=job.summary,
+        author=job.author,
+    )
+
+
 def _picture(folder: Path, job: BuildJob, result: BuildResult, name: Callable[[str], str]) -> None:
+    """The documents of this stage: the A4 sketch, or the album with realistic pictures and 3D files."""
     decor = DECORS.get(job.decor, DECORS[DEFAULT_DECOR])
     sketch = job.quality == "sketch"
     views = [] if sketch else [name(f"_vid-{n}.png") for n in range(1, PHOTO_VIEWS + 1)]
-    sheet = name("_eskiz.png")
     scene = {
         "parts": [
             {"stl": f"parts/{index:02d}.stl", "code": part.code, "decorated": SHEETS[part.material].decorated}
@@ -123,7 +144,7 @@ def _picture(folder: Path, job: BuildJob, result: BuildResult, name: Callable[[s
         ],
         "decor": {"rgb": decor.rgb, "grain": decor.grain},
         "quality": job.quality,
-        "files": {"views": views, "sheet": sheet, "glb": name(".glb"), "usdz": name(".usdz")},
+        "files": {"views": views, "thumbnail": "thumbnail.png", "glb": name(".glb"), "usdz": name(".usdz")},
     }
     (folder / "scene.json").write_text(json.dumps(scene), encoding="utf-8")
     (folder / "render.json").unlink(missing_ok=True)
@@ -132,26 +153,48 @@ def _picture(folder: Path, job: BuildJob, result: BuildResult, name: Callable[[s
     )
     try:
         rendered = json.loads((folder / "render.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        result.renderer = rendered["renderer"]
+    except (OSError, ValueError, KeyError):
+        # The line drawings do not need Blender, so the document is still made, without the colour picture.
         result.checks.append(
             Check(name="picture", ok=False, level="warn", detail=f"Blender: {problem or 'no result was written'}")
         )
-        return
-    result.renderer = rendered["renderer"]
+    drawing = json.loads((folder / "drawing.json").read_text(encoding="utf-8"))
+    info = _info(job, result)
     if sketch:
-        if (folder / sheet).exists():
-            result.files["sketch"] = sheet
-        return
-    result.files.update({"glb": name(".glb"), "usdz": name(".usdz")})
-    for index, view in enumerate(views, start=1):
-        if (folder / view).exists():
-            result.files[f"view_{index}"] = view
+        document = name("_eskiz.pdf")
+        sheets.sketch_pdf(folder / document, info, drawing, folder / "thumbnail.png")
+        result.files["sketch_pdf"] = document
+        role = "sketch"
+    else:
+        if (folder / name(".glb")).exists():
+            result.files.update({"glb": name(".glb"), "usdz": name(".usdz")})
+        photos = [folder / view for view in views]
+        for index, view in enumerate(views, start=1):
+            if (folder / view).exists():
+                result.files[f"view_{index}"] = view
+        document = name("_albom.pdf")
+        sheets.album_pdf(
+            folder / document, info, drawing, photos, result.parts, kit(result.parts, result.contacts), job.assembly
+        )
+        result.files["album_pdf"] = document
+        role = "album"
+    # The first page as a picture, so the chat shows the document without opening it.
+    preview = folder / name(f"_{'eskiz' if sketch else 'albom'}")
+    problem = _run(
+        [PDFTOPPM, "-png", "-r", str(PREVIEW_DPI), "-f", "1", "-l", "1", "-singlefile", str(folder / document),
+         str(preview)], {}, 60,
+    )  # fmt: skip
+    if not problem and preview.with_suffix(".png").exists():
+        result.files[role] = preview.with_suffix(".png").name
+    else:
+        result.checks.append(Check(name="preview", ok=False, level="warn", detail=f"pdftoppm: {problem}"))
 
 
 def _closed(folder: Path, result: BuildResult, started: float) -> BuildResult:
     """Remove what only the build needed and keep the result next to the files it describes."""
     shutil.rmtree(folder / "parts", ignore_errors=True)
-    for scratch in ("job.json", "build.json", "scene.json", "render.json"):
+    for scratch in ("job.json", "build.json", "scene.json", "render.json", "drawing.json", "thumbnail.png"):
         (folder / scratch).unlink(missing_ok=True)
     result.seconds = round(time.monotonic() - started, 1)
     (folder / "result.json").write_text(result.model_dump_json(indent=1), encoding="utf-8")

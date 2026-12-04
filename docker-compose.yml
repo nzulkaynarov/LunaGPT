@@ -190,6 +190,13 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # Luna's picture for the header of printed pages (scripts/cad-logo.py); the folder may be empty.
+      - type: bind
+        source: ${CAD_RUNTIME_DIR:-/data/luna-cad/runtime}/brand
+        target: /opt/brand
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ${CAD_PROJECTS_DIR:-/data/cad-projects}
         target: /data/cad-projects

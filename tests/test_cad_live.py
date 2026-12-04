@@ -1,10 +1,10 @@
 """The CAD worker against the real FreeCAD and Blender, in its container without a network.
 
 Skipped where they are not installed (CI, a laptop): it needs Docker, the image `lunagpt-cad:local`
-built from this checkout and the runtime from scripts/cad-runtime.sh. Run it after touching
-in_freecad.py, in_blender.py or worker.py:
+and the runtime from scripts/cad-runtime.sh. The image gives the system libraries; the code under test
+is this checkout, mounted over the copy in the image, so a stale image cannot hide a change.
 
-    docker compose --profile cad build luna-cad && uv run pytest tests/test_cad_live.py
+    uv run pytest tests/test_cad_live.py        # rebuild the image only after editing deploy/cad/Dockerfile
 """
 
 import os
@@ -14,12 +14,14 @@ from pathlib import Path
 
 import pytest
 from ezdxf.filemanagement import readfile
+from pypdf import PdfReader
 
 from lunagpt.cad import jobs, store
 from lunagpt.cad.jobs import BuildJob, BuildResult, Requirements
 
 RUNTIME = Path(os.environ.get("CAD_RUNTIME_DIR", "/data/luna-cad/runtime"))
 IMAGE = "lunagpt-cad:local"
+SOURCE = Path(__file__).resolve().parents[1] / "src" / "lunagpt" / "cad"
 
 
 def _ready() -> bool:
@@ -62,13 +64,14 @@ def results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[BuildRe
         version = store.add_version(root, project, script, case)
         versions[case] = version.number
         jobs.submit(root, BuildJob(id=case, project=project.id, version=version.number, script=script,
-                                   requirements=asked, decor="oak"))  # fmt: skip
+                                   requirements=asked, decor="oak", title="Тумба", author="Мария"))  # fmt: skip
     render_gid = str(os.stat("/dev/dri/renderD128").st_gid) if os.path.exists("/dev/dri/renderD128") else "0"
     gpu = ["--device", "/dev/dri", "--group-add", render_gid] if render_gid != "0" else []
     done = subprocess.run(
         ["docker", "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL",
          "--security-opt", "no-new-privileges", "--memory", "4g", *gpu,
          "-v", f"{RUNTIME}/freecad:/opt/freecad:ro", "-v", f"{RUNTIME}/blender:/opt/blender:ro",
+         "-v", f"{SOURCE}:/app/src/lunagpt/cad:ro",
          "-v", f"{root}:/data/cad-projects", IMAGE, "python3", "-c",
          "from pathlib import Path\n"
          "from lunagpt.cad import jobs, worker\n"
@@ -98,16 +101,23 @@ def test_a_good_model_passes_every_check_and_leaves_shop_ready_files(
     assert [p.code for p in result.parts] == ["bok_lev", "bok_prav", "dno", "kryshka", "polka", "zadnyaya"]
     shelf = next(p for p in result.parts if p.code == "polka")
     assert (shelf.length_mm, shelf.width_mm, shelf.thickness_mm, shelf.kind) == (568.0, 376.0, 16.0, "shelf")
-    for role in ("fcstd", "step", "spec", "sketch"):
+    for role in ("fcstd", "step", "spec", "sketch", "sketch_pdf"):
         assert (folder / result.files[role]).stat().st_size > 0, role
-    assert result.files["sketch"] == "P001-tumba_v01_eskiz.png"
+    assert result.files["sketch"] == "P001-tumba_v01_eskiz.png"  # the first page, for the chat
+    assert not [c for c in result.checks if not c.ok]  # no warnings either: the picture and the preview were made
+    pages = [" ".join((p.extract_text() or "").split()) for p in PdfReader(folder / result.files["sketch_pdf"]).pages]
+    assert len(pages) == 4 and "Лист 4 из 4" in pages[3]
+    assert "Тумба" in pages[0] and "Автор: Мария" in pages[0] and "600 × 900 × 400 мм" in pages[0]
+    assert "ЛДСП 16 мм, дуб светлый" in pages[0]
+    assert len(PdfReader(folder / result.files["sketch_pdf"]).pages[0].images) == 1  # the colour picture
     outlines = sorted(p.name for p in (folder / "dxf").iterdir())
     assert outlines[0] == "P001_v01_D01-bok-lev_LDSP16_x1.dxf" and len(outlines) == 6
     assert len(list(readfile(folder / "dxf" / outlines[0]).modelspace())) == 4  # a rectangle: four lines
     # the two sides meet the bottom, the top and the back; the shelf lies between the sides
     pairs = {frozenset((c.a, c.b)) for c in result.contacts}
     assert frozenset(("bok_lev", "dno")) in pairs and frozenset(("polka", "bok_prav")) in pairs
-    assert not (folder / "parts").exists() and not (folder / "job.json").exists()  # build scratch is gone
+    scratch = ("parts", "job.json", "drawing.json", "thumbnail.png")
+    assert not [name for name in scratch if (folder / name).exists()]  # what only the build needed is gone
 
 
 def test_a_model_wider_than_asked_is_reported_with_both_numbers(results: dict[str, tuple[BuildResult, Path]]) -> None:
@@ -115,7 +125,7 @@ def test_a_model_wider_than_asked_is_reported_with_both_numbers(results: dict[st
     assert not result.ok and not result.error
     failed = {c.name: c.detail for c in result.failed_checks()}
     assert failed == {"requested_size": "width_mm: asked 600, built 650"}
-    assert "sketch" not in result.files and not list(folder.glob("*_eskiz.png"))  # nothing to show yet
+    assert "sketch" not in result.files and not list(folder.glob("*_eskiz.*"))  # nothing to show yet
 
 
 def test_parts_that_run_through_each_other_are_named(results: dict[str, tuple[BuildResult, Path]]) -> None:

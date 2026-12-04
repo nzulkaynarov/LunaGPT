@@ -27,14 +27,7 @@ FLOOR_RGB = (0.72, 0.72, 0.72)
 VIEW_DIRECTIONS = ((-0.62, -1.0, 0.38), (0.75, -1.0, 0.55), (0.0, -1.0, 0.22))
 PHOTO_SIZE = (1600, 1200)
 CYCLES_SAMPLES = 128
-# The sketch: three flat views side by side, each a square of this many pixels.
-SKETCH_PX = 900
-SKETCH_VIEWS = (  # title, where the camera stands, which two sides it shows (index into x, y, z)
-    ("Спереди", (0.0, -1.0, 0.0), (0, 2)),
-    ("Сбоку", (-1.0, 0.0, 0.0), (1, 2)),
-    ("Сверху", (0.0, 0.0, 1.0), (0, 1)),
-)
-INK = (0.08, 0.08, 0.08)
+THUMBNAIL_PX = 900  # the small colour picture on the sketch sheet
 
 
 def wood_pixels(rgb: tuple[float, float, float], grain: float) -> Any:
@@ -103,32 +96,9 @@ def aim_camera(
     camera.data.clip_end = distance * 10
 
 
-def label(text: str, location: Vector, camera: Any, size: float, turn: float = 0.0) -> Any:
-    """A caption lying in the picture plane of `camera`, centred on `location`."""
-    curve = bpy.data.curves.new("label", "FONT")
-    curve.body = text
-    curve.size = size
-    curve.align_x = "CENTER"
-    curve.align_y = "CENTER"
-    obj = bpy.data.objects.new("label", curve)
-    bpy.context.scene.collection.objects.link(obj)
-    obj.location = location
-    obj.rotation_euler = camera.rotation_euler
-    obj.rotation_euler.rotate_axis("Z", turn)
-    obj.data.materials.append(INK_MATERIAL[0])
-    return obj
-
-
-INK_MATERIAL: list[Any] = []
-
-
-def sketch(folder: str, name: str, parts: list[Any], low: Vector, high: Vector) -> None:
-    """One sheet with the front, the side and the top, drawn flat at one scale and signed with the
-    overall sizes in millimetres. Cheap to draw: it is what the person approves before the real pictures."""
+def thumbnail(folder: str, name: str, centre: Vector, radius: float) -> None:
+    """A small colour picture for the sketch sheet: flat shading, no lights to set up, about a second."""
     scene = bpy.context.scene
-    centre = (low + high) / 2
-    size = high - low
-    span = max(size) * 1.45
     scene.render.engine = "BLENDER_WORKBENCH"
     scene.display.shading.light = "STUDIO"
     scene.display.shading.color_type = "TEXTURE"
@@ -136,51 +106,14 @@ def sketch(folder: str, name: str, parts: list[Any], low: Vector, high: Vector) 
     scene.display.shading.show_cavity = True
     scene.render.film_transparent = True
     scene.view_settings.view_transform = "Standard"
-    scene.render.resolution_x = scene.render.resolution_y = SKETCH_PX
-    ink = bpy.data.materials.new("ink")
-    ink.diffuse_color = (*INK, 1.0)
-    INK_MATERIAL[:] = [ink]
-    camera = bpy.data.objects.new("sketch_camera", bpy.data.cameras.new("sketch_camera"))
+    scene.render.resolution_x = scene.render.resolution_y = THUMBNAIL_PX
+    camera = bpy.data.objects.new("thumbnail_camera", bpy.data.cameras.new("thumbnail_camera"))
     scene.collection.objects.link(camera)
     scene.camera = camera
-    camera.data.type = "ORTHO"
-    camera.data.ortho_scale = span
-    camera.data.clip_end = span * 20
-    text = span * 0.042
-    tiles = []
-    for index, (title, direction, (across, up)) in enumerate(SKETCH_VIEWS):
-        camera.location = centre + Vector(direction) * span * 3
-        turn = (centre - camera.location).to_track_quat("-Z", "Y")
-        camera.rotation_euler = turn.to_euler()
-        right, upward = turn @ Vector((1, 0, 0)), turn @ Vector((0, 1, 0))  # the picture's own axes
-        near = centre + Vector(direction) * span  # in front of the furniture, so nothing hides a caption
-        half_w, half_h = size[across] / 2, size[up] / 2
-        labels = [
-            label(title, near + upward * (span * 0.46), camera, text * 1.15),
-            label(f"{size[across] / MM:.0f}", near - upward * (half_h + text * 1.2), camera, text),
-            label(f"{size[up] / MM:.0f}", near - right * (half_w + text * 1.2), camera, text, math.pi / 2),
-        ]
-        tile = os.path.join(folder, f"sketch_{index}.png")
-        scene.render.filepath = tile
-        bpy.ops.render.render(write_still=True)
-        tiles.append(tile)
-        for obj in labels:
-            bpy.data.objects.remove(obj, do_unlink=True)
-    sheet = np.ones((SKETCH_PX, SKETCH_PX * len(tiles), 4), dtype=np.float32)
-    for index, tile in enumerate(tiles):
-        image = bpy.data.images.load(tile)
-        pixels = np.empty(SKETCH_PX * SKETCH_PX * 4, dtype=np.float32)
-        image.pixels.foreach_get(pixels)
-        pixels = pixels.reshape((SKETCH_PX, SKETCH_PX, 4))
-        alpha = pixels[:, :, 3:4]
-        sheet[:, index * SKETCH_PX : (index + 1) * SKETCH_PX, :3] = pixels[:, :, :3] * alpha + (1.0 - alpha)
-        bpy.data.images.remove(image)
-        os.remove(tile)
-    out = bpy.data.images.new("sheet", SKETCH_PX * len(tiles), SKETCH_PX)
-    out.pixels.foreach_set(sheet.ravel())
-    out.filepath_raw = os.path.join(folder, name)
-    out.file_format = "PNG"
-    out.save()
+    camera.data.lens = 50
+    aim_camera(camera, centre, radius, VIEW_DIRECTIONS[0], 1.0)
+    scene.render.filepath = os.path.join(folder, name)
+    bpy.ops.render.render(write_still=True)
 
 
 def photos(folder: str, files: dict[str, Any], parts: list[Any], centre: Vector, radius: float, low: Vector) -> None:
@@ -266,7 +199,7 @@ def main() -> None:
     files = scene_in["files"]
     renderer = "workbench"
     if scene_in["quality"] == "sketch":
-        sketch(folder, files["sheet"], parts, low, high)
+        thumbnail(folder, files["thumbnail"], centre, radius)
     else:
         renderer = "cycles"
         photos(folder, files, parts, centre, radius, low)

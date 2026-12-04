@@ -41,6 +41,7 @@ if [ "$(cat "$RUNTIME/blender/.version" 2>/dev/null)" != "$BLENDER_VERSION" ]; t
   echo "Blender $BLENDER_VERSION installed"
 fi
 rm -rf "$RUNTIME/dl"
+mkdir -p "$RUNTIME/brand"  # scripts/cad-logo.py puts Luna's picture here for the printed pages
 
 # Luna, the worker and the owner's desktop all write here, as one group: new folders inherit it.
 mkdir -p "$PROJECTS"

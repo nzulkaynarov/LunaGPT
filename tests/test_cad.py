@@ -8,8 +8,10 @@ from pathlib import Path
 
 import pytest
 from ezdxf.filemanagement import new as new_dxf
+from pypdf import PdfReader
+from reportlab.lib.units import mm
 
-from lunagpt.cad import gate, jobs, naming, store
+from lunagpt.cad import gate, jobs, naming, sheets, store
 from lunagpt.cad.dxf_check import outline_problem
 from lunagpt.cad.jobs import BuildJob, BuildResult, Check, Contact, Part, Requirements
 from lunagpt.cad.kit import cut_list_csv, kit
@@ -302,3 +304,102 @@ def test_outline_check_names_what_is_wrong(tmp_path: Path) -> None:
     new_dxf().saveas(empty)
     assert "empty" in outline_problem(empty, 768, 556)
     assert "cannot be read" in outline_problem(tmp_path / "missing.dxf", 768, 556)
+
+
+# --- printed sheets ------------------------------------------------------------------------------
+
+
+def _box_view(width: float, height: float, hidden: list[list[list[float]]] | None = None) -> dict[str, object]:
+    outline = [[0, 0], [width, 0], [width, height], [0, height], [0, 0]]
+    return {"size": [width, height], "visible": [outline], "hidden": hidden or []}
+
+
+DRAWING = {
+    "front": _box_view(600, 900),
+    "side": _box_view(400, 900, hidden=[[[0, 300], [400, 300]]]),
+    "top": _box_view(600, 400),
+    "iso": {"size": [720.0, 1100.0], "visible": [[[0, 0], [720, 1100]]], "hidden": []},
+}
+INFO = sheets.Info(
+    title="Тумба в прихожую", project="P001-tumba", version=2, date="04.12.2026", width_mm=600, height_mm=900,
+    depth_mm=400, decor="ЛДСП 16 мм, дуб светлый", summary="Открытая тумба с полкой.", author="Мария",
+)  # fmt: skip
+
+
+def _pages(path: Path) -> list[str]:
+    return [" ".join((page.extract_text() or "").split()) for page in PdfReader(path).pages]
+
+
+def test_scale_is_the_largest_usual_one_that_fits() -> None:
+    room = (180 * mm, 150 * mm)
+    assert sheets.pick_scale((600, 900), room) == 10  # 900 mm needs 1:10 to fit 150 mm
+    assert sheets.pick_scale((1700, 1400), room) == 10
+    assert sheets.pick_scale((1800, 2400), room) == 20
+    assert sheets.pick_scale((90, 120), room) == 1
+    assert sheets.pick_scale((90_000, 90_000), room) == 100  # nothing fits: the smallest scale, not an error
+
+
+def test_sketch_is_four_a4_pages_signed_and_numbered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CAD_LOGO", str(tmp_path / "no-logo.png"))  # the drawn crescent stands in
+    path = tmp_path / "eskiz.pdf"
+    assert sheets.sketch_pdf(path, INFO, DRAWING) == 4
+    reader = PdfReader(path)
+    pages = _pages(path)
+    assert [next(t for t in ("Общий лист", "Вид спереди", "Вид сбоку", "Вид сверху") if t in p) for p in pages] == [
+        "Общий лист", "Вид спереди", "Вид сбоку", "Вид сверху",
+    ]  # fmt: skip
+    for number, text in enumerate(pages, start=1):
+        assert f"Лист {number} из 4" in text
+        assert "Тумба в прихожую" in text and "Luna" in text
+        assert "Автор: Мария · Эскиз · P001-tumba · версия 2 · 04.12.2026" in text
+    assert "600 × 900 × 400 мм" in pages[0] and "масштаб 1:15" in pages[0]
+    assert "масштаб 1:5" in pages[1] and "900" in pages[1] and "600" in pages[1]  # the sizes are text, not pixels
+    sizes = [(round(float(p.mediabox.width)), round(float(p.mediabox.height))) for p in reader.pages]
+    assert sizes == [(842, 595), (595, 842), (595, 842), (842, 595)]  # A4 each, turned to suit the view
+    assert reader.metadata is not None and reader.metadata.author == "Мария" and reader.metadata.creator == "Luna"
+
+
+def test_album_adds_the_cut_list_the_shopping_list_the_steps_and_the_caveat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CAD_LOGO", str(tmp_path / "no-logo.png"))
+    path = tmp_path / "albom.pdf"
+    steps = ["Соедините дно с боковинами.", "Прибейте заднюю стенку."]
+    count = sheets.album_pdf(path, INFO, DRAWING, [], CABINET, kit(CABINET, JOINTS), steps)
+    pages = _pages(path)
+    assert count == len(pages) == 10
+    titles = ["Проект", "Общий лист", "Объёмный вид", "Вид спереди", "Вид сбоку", "Вид сверху",
+              "Список деталей для цеха", "Что купить", "Порядок сборки", "Файлы проекта"]  # fmt: skip
+    for title, text in zip(titles, pages, strict=True):
+        assert title in text
+    assert "Автор: Мария" in pages[0] and "Деталей: 7" in pages[0]
+    assert "масштаб" not in pages[2]  # a turned view has no true sizes, so it claims no scale
+    assert "ХДФ 4 мм (задняя стенка)" in pages[6] and "2000" in pages[6]
+    assert "Конфирмат (евровинт) 7×50 мм и столько же заглушек в цвет: 12 шт." in pages[7]
+    assert "ЛДСП 16 мм: 2 лист(а)" in pages[7] and "примерное" in pages[7]
+    assert "1. Соедините дно с боковинами." in pages[8] and "2. Прибейте заднюю стенку." in pages[8]
+    assert "проконсультируйтесь с мебельщиком или инженером" in pages[9] and ".usdz" in pages[9]
+
+
+def test_a_long_cut_list_and_long_steps_flow_onto_more_pages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CAD_LOGO", str(tmp_path / "no-logo.png"))
+    many = [_part(f"p{i}", "panel", 500 + i, 300) for i in range(sheets.ROWS_PER_PAGE + 3)]
+    steps = ["Очень длинный шаг сборки, который занимает несколько строк на листе. " * 6] * 12
+    path = tmp_path / "albom.pdf"
+    sheets.album_pdf(path, INFO, DRAWING, [], many, kit(many, []), steps)
+    pages = _pages(path)
+    lists = [p for p in pages if "Список деталей для цеха" in p]
+    assert len(lists) == 2 and "продолжение, строки 27–29" in lists[1]
+    assert len([p for p in pages if "Порядок сборки" in p]) >= 2
+    assert f"Лист {len(pages)} из {len(pages)}" in pages[-1]
+    assert "12. Очень длинный шаг" in " ".join(pages)  # nothing was cut off at a page end
+
+
+def test_shopping_list_leaves_out_what_the_piece_does_not_need() -> None:
+    shelf_only = [_part("a", "panel", 800, 300), _part("b", "panel", 800, 300)]
+    lines = sheets.shopping_lines(kit(shelf_only, [Contact(a="a", b="b", length_mm=300)]))
+    assert lines == [
+        "ЛДСП 16 мм: 1 лист(а) размером 2750×1830 мм",
+        "Кромка в цвет плиты: 1,8 м (с запасом 10%)",
+        "Конфирмат (евровинт) 7×50 мм и столько же заглушек в цвет: 2 шт.",
+    ]

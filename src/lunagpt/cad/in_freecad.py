@@ -174,7 +174,61 @@ def _build(job: dict[str, Any], folder: str) -> dict[str, Any]:
         flat.translate(App.Vector(-flat.BoundBox.XMin, -flat.BoundBox.YMin, -flat.BoundBox.ZMin))
         Import.writeDXFShape([flat], os.path.join(folder, "dxf", f"{index:02d}.dxf"))
 
+    with open(os.path.join(folder, "drawing.json"), "w", encoding="utf-8") as fh:
+        json.dump(_drawing(Part.makeCompound([p["obj"].Shape for p in made])), fh)
     return {"measured": measured, "checks": checks, "parts": parts, "contacts": contacts}
+
+
+# Where the viewer stands for each drawn view (a vector from the furniture towards the eye) and
+# which way is up on the sheet.
+VIEWS = {
+    "front": ((0, -1, 0), (0, 0, 1)),
+    "side": ((-1, 0, 0), (0, 0, 1)),
+    "top": ((0, 0, 1), (0, 1, 0)),
+    "iso": ((-0.55, -1.0, 0.5), (0, 0, 1)),
+}
+CURVE_STEP_MM = 0.2
+
+
+def _drawing(whole: Any) -> dict[str, Any]:
+    """Each view as line work with hidden lines found by the kernel: vector data for a printed sheet.
+    The model is turned so the viewer looks down Z, then projected; the sheet's X is the viewer's
+    right and Y is up, in millimetres from the view's bottom left corner."""
+    import TechDraw
+
+    out: dict[str, Any] = {}
+    for name, (towards, up_hint) in VIEWS.items():
+        eye = App.Vector(*towards).normalize()
+        hint = App.Vector(*up_hint)
+        up = (hint - eye * hint.dot(eye)).normalize()
+        right = up.cross(eye)
+        turn = App.Matrix(
+            right.x, right.y, right.z, 0,
+            up.x, up.y, up.z, 0,
+            eye.x, eye.y, eye.z, 0,
+            0, 0, 0, 1,
+        )  # fmt: skip
+        groups = TechDraw.projectEx(whole.transformGeometry(turn), App.Vector(0, 0, 1))
+        visible = [edge for index in (0, 1, 3) for edge in groups[index].Edges]
+        hidden = [edge for index in (5, 6, 8) for edge in groups[index].Edges]
+        box = Part.makeCompound(visible).BoundBox
+
+        def lines(edges: list[Any], box: Any = box) -> list[list[list[float]]]:
+            found = []
+            for edge in edges:
+                if edge.Curve.__class__.__name__ == "Line":
+                    points = [v.Point for v in edge.Vertexes]
+                else:
+                    points = edge.discretize(Deflection=CURVE_STEP_MM)
+                found.append([[round(p.x - box.XMin, 2), round(p.y - box.YMin, 2)] for p in points])
+            return found
+
+        out[name] = {
+            "size": [round(box.XLength, 2), round(box.YLength, 2)],
+            "visible": lines(visible),
+            "hidden": lines(hidden),
+        }
+    return out
 
 
 def main() -> None:
