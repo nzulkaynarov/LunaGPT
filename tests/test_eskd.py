@@ -108,6 +108,14 @@ def test_a_view_marks_only_as_many_positions_as_it_can_show_legibly() -> None:
     assert eskd._marks(busy, 1 / 10)["right"] == [mark]  # not through the size numbers when another side is near
 
 
+def test_notes_at_one_place_do_not_lie_over_each_other() -> None:
+    crowded = view(labels=[{"at": [300, 450], "text": text} for text in ("Шпиль", "(25)", "Ø8", "Арка")])
+    boxes = [box for _, _, _, box in eskd.label_spots(crowded, 50, 50, 1 / 10)]
+    for index, a in enumerate(boxes):
+        for b in boxes[index + 1 :]:
+            assert not (a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3])
+
+
 def test_the_set_is_an_assembly_drawing_a_specification_and_the_drawings_of_parts(tmp_path: Path) -> None:
     pages, shown = eskd.album(tmp_path / "set.pdf", drawing(), INFO)
     assert [page["document"] for page in pages] == ["Сборочный чертёж", "Спецификация", "Чертёж детали"]

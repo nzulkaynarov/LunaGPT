@@ -92,6 +92,7 @@ def scale_text(k: float) -> str:
 
 
 def _width(text: str, h: float, bold: bool = False, narrow: float = NARROW) -> float:
+    _fonts()
     return float(pdfmetrics.stringWidth(text, BOLD if bold else FONT, h / CAP)) * narrow
 
 
@@ -617,18 +618,55 @@ def _positions(c: Canvas, view: dict[str, Any], x0: float, y0: float, k: float) 
                 _put(c, text, sx + shelf / 2, sy + 0.8, H_TEXT, "middle")
 
 
-def _labels(c: Canvas, view: dict[str, Any], x0: float, y0: float, k: float) -> None:
-    """Notes on leaders with shelves: a hole's width, a thickness, a word about a place."""
+LABEL_REACH = ((6.0, 6.0), (6.0, -6.0), (10.0, 11.0), (10.0, -11.0), (14.0, 16.0), (14.0, -16.0))
+
+
+Box = tuple[float, float, float, float]
+
+
+def label_spots(view: dict[str, Any], x0: float, y0: float, k: float) -> list[tuple[float, float, bool, Box]]:
+    """Where each note's shelf starts, which way it runs, and the room it takes: the first spot around
+    its point where it does not lie over a note placed before it."""
     width = view["size"][0] * k
-    c.setLineWidth(THIN)
-    for index, label in enumerate(view["labels"]):
+    taken: list[Box] = []
+    placed = []
+    for label in view["labels"]:
         px, py = x0 + label["at"][0] * k, y0 + label["at"][1] * k
         shelf = _width(label["text"], H_SMALL) + 2.0
-        to_right = px + 6 + shelf <= x0 + width + 14 or px < x0 + width / 2
-        ex, ey = px + (6.0 if to_right else -6.0), py + 6.0 + 4.0 * (index % 2)
+        prefer_right = px + 6 + shelf <= x0 + width + 14 or px < x0 + width / 2
+        spots: list[tuple[float, float, bool, Box]] = []
+        for dx, dy in LABEL_REACH:
+            for to_right in (prefer_right, not prefer_right):
+                ex, ey = px + (dx if to_right else -dx), py + dy
+                left = ex if to_right else ex - shelf
+                spots.append((ex, ey, to_right, (left - 1.0, ey - 1.0, left + shelf + 1.0, ey + H_SMALL + 2.0)))
+        free = [
+            spot
+            for spot in spots
+            if not any(
+                spot[3][0] < box[2] and box[0] < spot[3][2] and spot[3][1] < box[3] and box[1] < spot[3][3]
+                for box in taken
+            )
+        ]
+        chosen = (free or spots)[0]
+        taken.append(chosen[3])
+        placed.append(chosen)
+    return placed
+
+
+def _labels(c: Canvas, view: dict[str, Any], x0: float, y0: float, k: float) -> None:
+    """Notes on leaders with shelves: a hole's width, a thickness, a word about a place."""
+    c.setLineWidth(THIN)
+    for label, (ex, ey, to_right, box) in zip(view["labels"], label_spots(view, x0, y0, k), strict=True):
+        px, py = x0 + label["at"][0] * k, y0 + label["at"][1] * k
+        shelf = box[2] - box[0] - 2.0
         c.circle(px, py, 0.4, stroke=0, fill=1)
         c.line(px, py, ex, ey)
         c.line(ex, ey, ex + (shelf if to_right else -shelf), ey)
+        c.saveState()
+        c.setFillColorRGB(1, 1, 1)
+        c.rect(box[0] + 1.0, ey + 0.4, shelf, H_SMALL + 1.0, stroke=0, fill=1)
+        c.restoreState()
         _put(c, label["text"], ex + (shelf / 2 if to_right else -shelf / 2), ey + 0.8, H_SMALL, "middle")
 
 
