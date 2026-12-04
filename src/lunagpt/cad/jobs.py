@@ -96,6 +96,50 @@ class BuildResult(BaseModel):
         return [c for c in self.checks if not c.ok and c.level == "error"]
 
 
+WORK = ".work"  # scratch folders of run jobs: a model being worked on, before it is anyone's version
+
+
+class RunJob(BaseModel):
+    """One round of an engineer's work: run this script, measure what it made, picture it from three
+    sides. It belongs to no project yet; its files live in a scratch folder named after the job."""
+
+    kind: Literal["run"] = "run"
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
+    script: str
+    created: float = Field(default_factory=time.time)
+
+
+class Shown(BaseModel):
+    """One part of whatever was built, as the kernel measured it."""
+
+    name: str
+    color: list[float] = Field(default_factory=lambda: [0.8, 0.8, 0.8])
+    material: str = ""
+    note: str = ""
+    size_mm: list[float]
+    at_mm: list[float]
+    volume_cm3: float = 0.0
+    valid: bool = True
+    solids: int = 1
+
+
+class RunResult(BaseModel):
+    job: str
+    ok: bool  # the script ran and showed something; whether it is what was asked is for the checker
+    error: str = ""
+    overall_mm: dict[str, float] = Field(default_factory=dict)  # x, y, z
+    parts: list[Shown] = Field(default_factory=list)
+    intersections: list[str] = Field(default_factory=list)
+    pairs_checked: bool = True
+    looks: list[str] = Field(default_factory=list)  # pictures, as paths inside the projects folder
+    folder: str = ""  # the scratch folder, inside the projects folder
+    seconds: float = 0.0
+
+
+def work_dir(root: Path, job_id: str) -> Path:
+    return root / WORK / job_id
+
+
 def _dir(root: Path, state: str) -> Path:
     return root / QUEUE / state
 
@@ -111,12 +155,19 @@ def _write_atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def submit(root: Path, job: BuildJob) -> None:
+def submit(root: Path, job: "BuildJob | RunJob") -> None:
     prepare(root)
     _write_atomic(_dir(root, "pending") / f"{job.id}.json", job.model_dump_json())
 
 
-def claim(root: Path) -> BuildJob | None:
+def _parse(text: str) -> "BuildJob | RunJob":
+    """A job file is a run job when it says so; everything else is a build, as before run jobs existed."""
+    if json.loads(text).get("kind") == "run":
+        return RunJob.model_validate_json(text)
+    return BuildJob.model_validate_json(text)
+
+
+def claim(root: Path) -> "BuildJob | RunJob | None":
     """Take the oldest pending job, or None. Safe against a second worker: the rename decides."""
     pending = sorted(_dir(root, "pending").glob("*.json"), key=lambda p: (p.stat().st_mtime, p.name))
     for path in pending:
@@ -126,13 +177,13 @@ def claim(root: Path) -> BuildJob | None:
         except FileNotFoundError:
             continue
         try:
-            return BuildJob.model_validate_json(target.read_text(encoding="utf-8"))
-        except ValueError:
+            return _parse(target.read_text(encoding="utf-8"))
+        except (ValueError, AttributeError):
             target.unlink(missing_ok=True)  # not a job; nothing can be reported for it
     return None
 
 
-def finish(root: Path, result: BuildResult) -> None:
+def finish(root: Path, result: "BuildResult | RunResult") -> None:
     _write_atomic(_dir(root, "done") / f"{result.job}.json", result.model_dump_json())
     (_dir(root, "running") / f"{result.job}.json").unlink(missing_ok=True)
 
@@ -142,6 +193,17 @@ def take_result(root: Path, job_id: str) -> BuildResult | None:
     path = _dir(root, "done") / f"{job_id}.json"
     try:
         result = BuildResult.model_validate_json(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    path.unlink(missing_ok=True)
+    return result
+
+
+def take_run(root: Path, job_id: str) -> RunResult | None:
+    """The result of a run job once it is there; reading it removes it from the queue."""
+    path = _dir(root, "done") / f"{job_id}.json"
+    try:
+        result = RunResult.model_validate_json(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     path.unlink(missing_ok=True)
@@ -165,9 +227,12 @@ def recover(root: Path) -> list[BuildResult]:
     lost = []
     for path in _dir(root, "running").glob("*.json"):
         try:
-            job = BuildJob.model_validate_json(path.read_text(encoding="utf-8"))
-        except ValueError:
+            job = _parse(path.read_text(encoding="utf-8"))
+        except (ValueError, AttributeError):
             path.unlink(missing_ok=True)
+            continue
+        if isinstance(job, RunJob):
+            finish(root, RunResult(job=job.id, ok=False, error="worker restarted during the run"))
             continue
         result = BuildResult(
             job=job.id, project=job.project, version=job.version, ok=False, error="worker restarted during the build"

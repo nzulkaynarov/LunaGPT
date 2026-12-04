@@ -17,7 +17,7 @@ from ezdxf.filemanagement import readfile
 from pypdf import PdfReader
 
 from lunagpt.cad import jobs, store
-from lunagpt.cad.jobs import BuildJob, BuildResult, Requirements
+from lunagpt.cad.jobs import BuildJob, BuildResult, Requirements, RunJob, RunResult
 
 RUNTIME = Path(os.environ.get("CAD_RUNTIME_DIR", "/data/luna-cad/runtime"))
 IMAGE = "lunagpt-cad:local"
@@ -147,3 +147,86 @@ def test_a_script_error_comes_back_with_its_reason_and_line(results: dict[str, t
     assert "material 'STEEL' is unknown" in result.error and "line 9" in result.error
     empty, _ = results["empty"]
     assert "made no parts" in empty.error
+
+
+# ----------------------------------------------------------------- run jobs: any model, no domain
+
+
+RUNS = {
+    "planter": """
+outer = Part.makeBox(400, 400, 450)
+inner = Part.makeBox(340, 340, 420, App.Vector(30, 30, 30))
+hole = Part.makeCylinder(10, 30, App.Vector(200, 200, 0))
+show(outer.cut(inner).cut(hole), "Кашпо", color=(0.5, 0.5, 0.5), material="бетон")
+""",
+    "crossing": """
+show(Part.makeBox(100, 100, 100), "Куб", color=(0.9, 0.2, 0.2))
+show(Part.makeSphere(40, App.Vector(100, 50, 50)), "Шар", color=(0.2, 0.2, 0.9))
+""",
+    "broken": "import nothing_like_this\n",
+    "nothing": "x = Part.makeBox(1, 1, 1)\n",
+}
+
+
+@pytest.fixture(scope="module")
+def runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[RunResult, Path]]:
+    root = tmp_path_factory.mktemp("runs")
+    root.chmod(0o2775)
+    for case, script in RUNS.items():
+        jobs.submit(root, RunJob(id=case, script=script))
+    render_gid = str(os.stat("/dev/dri/renderD128").st_gid) if os.path.exists("/dev/dri/renderD128") else "0"
+    gpu = ["--device", "/dev/dri", "--group-add", render_gid] if render_gid != "0" else []
+    done = subprocess.run(
+        ["docker", "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL",
+         "--security-opt", "no-new-privileges", "--memory", "4g", *gpu,
+         "-v", f"{RUNTIME}/freecad:/opt/freecad:ro", "-v", f"{RUNTIME}/blender:/opt/blender:ro",
+         "-v", f"{SOURCE}:/app/src/lunagpt/cad:ro",
+         "-v", f"{root}:/data/cad-projects", IMAGE, "python3", "-c",
+         "from pathlib import Path\n"
+         "from lunagpt.cad import jobs, worker\n"
+         "root = Path('/data/cad-projects')\n"
+         "while (job := jobs.claim(root)) is not None:\n"
+         "    jobs.finish(root, worker.run(root, job))\n"],
+        capture_output=True, text=True, timeout=600, check=False,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr[-2000:]
+    out = {}
+    for case in RUNS:
+        result = jobs.take_run(root, case)
+        assert result is not None, case
+        out[case] = (result, root)
+    return out
+
+
+def test_any_shape_is_measured_and_pictured_with_its_own_colour(runs: dict[str, tuple[RunResult, Path]]) -> None:
+    result, root = runs["planter"]
+    assert result.ok and result.overall_mm == {"x": 400.0, "y": 400.0, "z": 450.0}
+    [part] = result.parts
+    assert (part.name, part.material, part.color, part.valid, part.solids) == (
+        "Кашпо",
+        "бетон",
+        [0.5, 0.5, 0.5],
+        True,
+        1,
+    )
+    # the kernel's volume: the block less the cavity and the drain hole
+    assert part.volume_cm3 == pytest.approx((400 * 400 * 450 - 340 * 340 * 420 - 3.14159 * 100 * 30) / 1000, rel=0.001)
+    assert result.intersections == [] and len(result.looks) == 3
+    for look in result.looks:
+        assert (root / look).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    folder = root / result.folder
+    assert (folder / "model.step").stat().st_size > 0 and not (folder / "parts").exists()
+
+
+def test_parts_that_run_through_each_other_are_found_by_the_kernel_whatever_they_are(
+    runs: dict[str, tuple[RunResult, Path]],
+) -> None:
+    result, _ = runs["crossing"]
+    assert result.ok and len(result.intersections) == 1 and result.intersections[0].startswith("Куб x Шар:")
+
+
+def test_a_script_that_fails_or_shows_nothing_says_why(runs: dict[str, tuple[RunResult, Path]]) -> None:
+    broken, _ = runs["broken"]
+    assert not broken.ok and "ModuleNotFoundError" in broken.error and "line 1" in broken.error and broken.looks == []
+    nothing, _ = runs["nothing"]
+    assert not nothing.ok and "showed nothing" in nothing.error

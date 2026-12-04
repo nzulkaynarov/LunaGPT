@@ -18,7 +18,7 @@ from pathlib import Path
 
 from lunagpt.cad import gate, jobs, naming, sheets, store
 from lunagpt.cad.dxf_check import outline_problem
-from lunagpt.cad.jobs import BuildJob, BuildResult, Check, Contact, Part
+from lunagpt.cad.jobs import BuildJob, BuildResult, Check, Contact, Part, RunJob, RunResult, Shown
 from lunagpt.cad.kit import cut_list_csv, kit
 from lunagpt.cad.materials import DECORS, DEFAULT_DECOR, SHEETS
 
@@ -113,6 +113,57 @@ def build(root: Path, job: BuildJob) -> BuildResult:
     if result.ok:  # a model that failed a check goes back to be fixed; there is nothing to show yet
         _picture(folder, job, result, name)
     return _closed(folder, result, started)
+
+
+RUN_KEPT_SECONDS = 6 * 3600  # scratch folders of run jobs older than this are swept away
+LOOKS = 3
+
+
+def run(root: Path, job: RunJob) -> RunResult:
+    """One round of an engineer's work on any model: run the script, measure, picture. Knows no domain."""
+    started = time.monotonic()
+    folder = jobs.work_dir(root, job.id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "model.py").write_text(job.script, encoding="utf-8")
+    result = RunResult(job=job.id, ok=False, folder=str(folder.relative_to(root)))
+    problem = _run([FREECAD, str(HERE / "run_freecad.py")], {"CAD_JOB_DIR": str(folder)}, FREECAD_TIMEOUT_SECONDS)
+    try:
+        built = json.loads((folder / "build.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        result.error = f"FreeCAD: {problem or 'no result was written'}"
+        result.seconds = round(time.monotonic() - started, 1)
+        return result
+    if built.get("error"):
+        result.error = " ".join(part for part in (built["error"], built.get("where", "")) if part)
+        result.seconds = round(time.monotonic() - started, 1)
+        return result
+    result.ok = True
+    result.overall_mm = {axis: built["overall_mm"][axis] for axis in ("x", "y", "z")}
+    result.parts = [Shown(**{k: v for k, v in part.items() if k != "stl"}) for part in built["parts"]]
+    result.intersections = built["intersections"]
+    result.pairs_checked = built.get("pairs_checked", True)
+    _run([BLENDER, "-b", "--python", str(HERE / "run_blender.py"), "--", str(folder)], {}, BLENDER_TIMEOUT_SECONDS)
+    result.looks = [
+        str((folder / f"look_{n}.png").relative_to(root))
+        for n in range(1, LOOKS + 1)
+        if (folder / f"look_{n}.png").exists()
+    ]
+    shutil.rmtree(folder / "parts", ignore_errors=True)
+    result.seconds = round(time.monotonic() - started, 1)
+    return result
+
+
+def sweep(root: Path, now: float | None = None) -> int:
+    """Remove scratch folders nobody will look at again; returns how many went."""
+    gone = 0
+    work = root / jobs.WORK
+    if not work.is_dir():
+        return 0
+    for folder in work.iterdir():
+        if folder.is_dir() and (now or time.time()) - folder.stat().st_mtime > RUN_KEPT_SECONDS:
+            shutil.rmtree(folder, ignore_errors=True)
+            gone += 1
+    return gone
 
 
 def _info(job: BuildJob, result: BuildResult) -> sheets.Info:
@@ -240,6 +291,19 @@ def serve(root: Path = ROOT) -> None:
             continue
         busy[0] = job.id
         waited = gate.wait_for_turn(root, cpus)
+        if isinstance(job, RunJob):
+            try:
+                ran = run(root, job)
+            except Exception as exc:  # one broken job must not stop the queue
+                logger.exception("run %s failed", job.id)
+                ran = RunResult(job=job.id, ok=False, error=f"worker: {type(exc).__name__}")
+            jobs.finish(root, ran)
+            busy[0] = ""
+            logger.info(
+                "run %s: ok=%s, %d parts in %.1f s (waited %.0f s)", job.id, ran.ok, len(ran.parts), ran.seconds, waited
+            )
+            sweep(root)
+            continue
         try:
             result = build(root, job)
         except Exception as exc:  # one broken job must not stop the queue

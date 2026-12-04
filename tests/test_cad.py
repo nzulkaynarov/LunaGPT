@@ -71,7 +71,7 @@ def test_jobs_are_taken_oldest_first_and_only_once(tmp_path: Path) -> None:
 def test_a_result_is_read_once_and_leaves_the_queue(tmp_path: Path) -> None:
     jobs.submit(tmp_path, _job("one"))
     job = jobs.claim(tmp_path)
-    assert job is not None
+    assert isinstance(job, BuildJob)
     assert jobs.take_result(tmp_path, "one") is None  # not ready yet
     jobs.finish(tmp_path, BuildResult(job="one", project=job.project, version=1, ok=True))
     result = jobs.take_result(tmp_path, "one")

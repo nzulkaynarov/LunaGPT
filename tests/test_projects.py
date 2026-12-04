@@ -119,6 +119,7 @@ class World:
         for _ in range(400):
             job = jobs.claim(self.root)
             if job is not None:
+                assert isinstance(job, BuildJob)
                 self.jobs.append(job)
                 outcome = self.outcomes.pop(0) if self.outcomes else (lambda j: built(j, self.root))
                 jobs.finish(self.root, outcome(job))
