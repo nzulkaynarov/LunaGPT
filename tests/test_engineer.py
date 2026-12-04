@@ -34,8 +34,9 @@ def verdict(*met: str) -> dict[str, Any]:
 
 
 FINISH = call_of(
-    "finish", summary="Кашпо готово.", how_to_make="Собрать опалубку.", bom=[{"item": "Цемент", "quantity": 1}]
-)
+    "finish", summary="Кашпо готово.", how_to_make="Собрать опалубку.", bom=[{"item": "Цемент", "quantity": 1}],
+    fit_for="Для цветов на улице.", not_fit_for="Не для переноски с землёй одному человеку.",
+)  # fmt: skip
 
 
 class Models:
@@ -311,3 +312,25 @@ def test_the_report_gives_what_a_bounding_box_hides_and_lists_every_part() -> No
     assert "true_size_mm" not in by_name["Кашпо"] and "center_mm" in by_name["Кашпо"]  # no repeating the box
     assert "center_mm" not in by_name["Брусок спинки"]
     assert len(report["parts"]) == 122 and "parts_not_listed" not in report  # a kitchen of 93 parts is shown whole
+
+
+async def test_the_purpose_is_part_of_the_contract_and_the_result_says_what_it_is_fit_for() -> None:
+    """A foam fireplace is absurd as a fireplace and right as a decoration: the purpose decides."""
+    prop = Contract(
+        title="Декоративный камин", task="Фальш-камин из пенопласта.", criteria=["Цвет белый", "Высота 1000 мм"],
+        purpose="Декорация для фотозоны, без огня", making="Листы пенопласта 50 мм",
+    )  # fmt: skip
+    text = prop.text()
+    assert text.index("Для чего: Декорация для фотозоны, без огня") < text.index("Как будут изготавливать")
+    finish = call_of("finish", summary="Камин.", how_to_make="Клеить.", bom=[{"item": "Пенопласт", "quantity": 4}],
+                     fit_for="Для фотозоны.", not_fit_for="Рядом нельзя ставить свечи и обогреватель.")  # fmt: skip
+    models = Models(call_of("run_model", script="v"), finish, verdict("yes", "yes"))
+    outcome = await engineer.design(models, prop, Worker(), {}, SKILLS)
+    assert outcome.accepted and outcome.fit_for == "Для фотозоны." and "свечи" in outcome.not_fit_for
+    assert "Для чего: Декорация для фотозоны, без огня" in models.text(0)  # the engineer is told
+    assert "Для чего: Декорация для фотозоны, без огня" in models.text(2)  # and so is the checker
+    for rule in ("Не заменяй материал", "камин из пенопласта нелеп как камин и уместен как декорация"):
+        assert rule in engineer.ENGINEER_PROMPT
+    assert "От макета и декорации не требуй того, что нужно настоящей вещи" in engineer.CHECKER_PROMPT
+    finish_tool: dict[str, Any] = engineer.ENGINEER_TOOLS[2]
+    assert set(finish_tool["function"]["parameters"]["required"]) >= {"fit_for", "not_fit_for"}

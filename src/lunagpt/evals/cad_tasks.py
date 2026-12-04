@@ -4,7 +4,8 @@ It exists because the first version was tried only on three cabinets I had made 
 real request, a whole kitchen, was outside what it could do. Nothing may be shown to a person as working
 until it has been through this set. Each task is a contract: what a person and Luna would have agreed on,
 with points that can be checked on the model. The tasks span the ways things get made: cut board, steel,
-concrete, timber, a 3D printer. Add a task whenever a real request goes wrong.
+concrete, timber, a 3D printer, and two things that are right only for their purpose: a foam fireplace as a
+decoration and a cardboard planter as a mock-up. Add a task whenever a real request goes wrong.
 """
 
 from lunagpt.assistant.engineer import Contract
@@ -160,6 +161,31 @@ TASKS: dict[str, Contract] = {
             "Нижняя полка из листа на высоте 150–250 мм от пола",
         ],
         making="Профильная труба 40 × 40 × 2 мм, сварка; фанера 18 мм на саморезах",
+    ),
+    "fireplace-foam": Contract(
+        title="Декоративный камин",
+        task="Фальш-камин из пенопласта для новогодней фотозоны: портал с нишей-топкой и каминной полкой.",
+        purpose="Декорация для фотозоны в квартире, без огня и нагрева",
+        criteria=[
+            "Габариты около 1000 × 300 × 1000 мм (ширина × глубина × высота)",
+            "В центре спереди ниша-топка шириной 500–600 мм и высотой 500–600 мм, не сквозная",
+            "Сверху каминная полка, выступающая за портал спереди и по бокам",
+            "Собран из листов толщиной 50 мм: каждая плита — отдельная деталь",
+            "Цвет белый",
+        ],
+        making="Листы пенопласта 50 мм, резать ножом, клеить клеем для пенопласта",
+    ),
+    "planter-cardboard": Contract(
+        title="Макет кашпо из картона",
+        task="Макет кашпо для показа формы: квадратное в плане, сужается книзу.",
+        purpose="Макет для презентации формы, не для земли и воды",
+        criteria=[
+            "Вверху 200 × 200 мм, внизу 150 × 150 мм, высота 220 мм",
+            "Четыре наклонные стенки из листа толщиной 2 мм, каждая стенка — отдельная деталь",
+            "Есть дно отдельной деталью",
+            "Сверху открыто",
+        ],
+        making="Картон 2 мм, резать по линейке, клеить",
     ),
     "shelf-bracket": Contract(
         title="Кронштейн для полки",

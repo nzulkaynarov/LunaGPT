@@ -21,7 +21,9 @@ from typing import Any
 import FreeCAD as App
 import Part
 
-MAX_PARTS_FOR_PAIRS = 150  # every pair is checked by the kernel; beyond this only the count is reported
+# Pairs whose boxes do not meet are skipped, so the kernel is asked only about neighbours; a kitchen of
+# 202 parts must not escape the check, as it did when this was 150.
+MAX_PARTS_FOR_PAIRS = 1500
 INTERSECTION_MM3 = 1.0
 MAX_ERROR_CHARS = 1500
 

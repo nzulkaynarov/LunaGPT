@@ -57,6 +57,9 @@ class Contract:
     title: str
     task: str  # what is to be made, in plain words
     criteria: list[str]  # points that can be checked on the model
+    # What it is for: real use, a mock-up, a decoration, a picture of an interior. It decides what
+    # matters. A foam fireplace is absurd as a fireplace and exactly right as a prop for a photo corner.
+    purpose: str = ""
     making: str = ""  # how the person will make it: a cutting shop, a 3D printer, a mould
     not_included: list[str] = field(default_factory=list)
     photo: bytes | None = None
@@ -64,6 +67,8 @@ class Contract:
 
     def text(self) -> str:
         lines = [f"Изделие: {self.title}", "", self.task]
+        if self.purpose:
+            lines += ["", f"Для чего: {self.purpose}"]
         if self.making:
             lines += ["", f"Как будут изготавливать: {self.making}"]
         lines += ["", "Пункты, по которым примут работу:", *(f"{n}. {c}" for n, c in enumerate(self.criteria, start=1))]
@@ -90,6 +95,8 @@ class Outcome:
     summary: str = ""
     how_to_make: str = ""
     bom: list[dict[str, Any]] = field(default_factory=list)
+    fit_for: str = ""  # what the piece, made as modelled, is good for
+    not_fit_for: str = ""  # and what it must not be used for
     skills_read: list[str] = field(default_factory=list)
     rounds: int = 0
     reviews: int = 0
@@ -116,6 +123,14 @@ ENGINEER_PROMPT = """Ты инженер-конструктор. Тебе даю
 Ею ты отдаёшь каждую готовую деталь: любая фигура FreeCAD, название по-русски, цвет от 0 до 1, из чего деталь. \
 Можно импортировать любые модули FreeCAD и стандартной библиотеки. Единицы — миллиметры. Z вверх, изделие стоит \
 на z=0. Перёд изделия смотрит в сторону −Y.
+
+Назначение решает, что важно:
+- В договоре сказано, для чего вещь: для настоящей службы, как макет, как декорация. Строй под это \
+назначение из того материала, который назван. Не заменяй материал на «правильный» и не отказывайся: камин из \
+пенопласта нелеп как камин и уместен как декорация.
+- Требования настоящей вещи (прочность, огонь, вода, нагрузка) к макету и декорации не относятся. Зато \
+относится то, что важно для их назначения: чтобы стояло, не разваливалось и делалось из названного материала.
+- В finish скажи прямо, для чего вещь годится и для чего нет: человек не должен ошибиться.
 
 Как строить:
 - Так, как это будут изготавливать: то, что делается отдельной деталью, отдаётся отдельным show. То, что \
@@ -178,9 +193,11 @@ ENGINEER_TOOLS = [
                             "required": ["item", "quantity"],
                         },
                     },
+                    "fit_for": {"type": "string", "description": "Для чего вещь годится, одной фразой"},
+                    "not_fit_for": {"type": "string", "description": "Для чего её использовать нельзя, одной фразой"},
                     "unmet": {"type": "string", "description": "Что из договора выполнить не удалось и почему"},
                 },
-                "required": ["summary", "how_to_make", "bom"],
+                "required": ["summary", "how_to_make", "bom", "fit_for", "not_fit_for"],
             },
         },
     },
@@ -206,6 +223,7 @@ App, Part, math. Напечатай результат через print. Нап�
 - Замеры ядра — факты. Сначала назови факт, потом сравни с договором. Если всё, что названо в пункте, в \
 допуске — это yes, без «но». Допуск: 1 % или 2 мм, для слов «около» и «примерно» — 10 %.
 - Не требуй того, чего в пункте нет, и не суди по одному габариту повёрнутую деталь: бери true_size_mm.
+- Суди по назначению из договора. От макета и декорации не требуй того, что нужно настоящей вещи.
 - То, чего не видно и нет в замерах после твоих измерений, — unclear. «Наверное, есть» — тоже unclear.
 - Если есть фото-образец, сравни с ним то, о чём договорились: состав, пропорции, цвета.
 
@@ -432,6 +450,8 @@ async def design(
                 outcome.summary = str(args.get("summary") or "").strip()
                 outcome.how_to_make = str(args.get("how_to_make") or "").strip()
                 outcome.bom = [row for row in args.get("bom") or [] if isinstance(row, dict) and row.get("item")]
+                outcome.fit_for = str(args.get("fit_for") or "").strip()
+                outcome.not_fit_for = str(args.get("not_fit_for") or "").strip()
                 if outcome.result is None:
                     reply = "Проверять нечего: ни один скрипт не выполнился. Вызови run_model."
                 else:

@@ -85,6 +85,8 @@ async def one(name: str, contract: Contract, root: Path, out: Path) -> Row:
         "summary": outcome.summary,
         "how_to_make": outcome.how_to_make,
         "bom": outcome.bom,
+        "fit_for": outcome.fit_for,
+        "not_fit_for": outcome.not_fit_for,
         "verdicts": [{"point": v.point, "met": v.met, "evidence": v.evidence} for v in outcome.verdicts],
         "rounds": outcome.rounds,
         "reviews": outcome.reviews,
