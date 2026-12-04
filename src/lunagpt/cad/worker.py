@@ -86,7 +86,8 @@ def build(root: Path, job: BuildJob) -> BuildResult:
 
     result.measured = built["measured"]
     result.checks = [Check(**c) for c in built["checks"]]
-    result.parts = [Part(**p) for p in built["parts"]]
+    copies = max(1, job.copies)
+    result.parts = [Part(**{**p, "quantity": copies}) for p in built["parts"]]
     result.contacts = [Contact(**c) for c in built["contacts"]]
     result.files = dict(files)
 
@@ -129,6 +130,7 @@ def _info(job: BuildJob, result: BuildResult) -> sheets.Info:
         decor=", ".join(part for part in (board, decor.title.lower()) if part),
         summary=job.summary,
         author=job.author,
+        copies=max(1, job.copies),
     )
 
 
@@ -175,7 +177,13 @@ def _picture(folder: Path, job: BuildJob, result: BuildResult, name: Callable[[s
                 result.files[f"view_{index}"] = view
         document = name("_albom.pdf")
         sheets.album_pdf(
-            folder / document, info, drawing, photos, result.parts, kit(result.parts, result.contacts), job.assembly
+            folder / document,
+            info,
+            drawing,
+            photos,
+            result.parts,
+            kit(result.parts, result.contacts, max(1, job.copies)),
+            job.assembly,
         )
         result.files["album_pdf"] = document
         role = "album"
@@ -194,6 +202,8 @@ def _picture(folder: Path, job: BuildJob, result: BuildResult, name: Callable[[s
 def _closed(folder: Path, result: BuildResult, started: float) -> BuildResult:
     """Remove what only the build needed and keep the result next to the files it describes."""
     shutil.rmtree(folder / "parts", ignore_errors=True)
+    for backup in folder.glob("*.FCBak"):  # FreeCAD's own copy of a file it saved twice
+        backup.unlink(missing_ok=True)
     for scratch in ("job.json", "build.json", "scene.json", "render.json", "drawing.json", "thumbnail.png"):
         (folder / scratch).unlink(missing_ok=True)
     result.seconds = round(time.monotonic() - started, 1)

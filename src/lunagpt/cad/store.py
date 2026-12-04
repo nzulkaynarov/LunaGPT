@@ -59,6 +59,8 @@ class Brief(BaseModel):
     description: str = ""
     simplifications: list[str] = Field(default_factory=list)  # where it differs from the photo, and why
     warnings: list[str] = Field(default_factory=list)  # fix it to the wall, a long shelf sags
+    not_included: list[str] = Field(default_factory=list)  # asked for, but not part of this project
+    copies: int = 1  # how many identical pieces are needed: two equal rows are one model, counted twice
 
 
 class BasedOn(BaseModel):

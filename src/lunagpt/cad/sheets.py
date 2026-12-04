@@ -81,6 +81,14 @@ class Info:
     decor: str  # Дуб светлый
     summary: str = ""  # one or two sentences in plain words
     author: str = ""  # the person whose project it is, as Luna calls them
+    copies: int = 1  # identical pieces to make
+
+    @property
+    def count(self) -> str:
+        """Said only when more than one is needed, so nobody buys for one what was drawn as one."""
+        if self.copies < 2:
+            return ""
+        return f"Нужно {self.copies} одинаковых изделия: на картинках одно, списки посчитаны на все."
 
     @property
     def overall(self) -> str:
@@ -288,6 +296,9 @@ def _overview(book: _Book, drawing: dict[str, Any], thumbnail: Path | None) -> N
         y = _text(canvas, info.overall, x, y - 1 * mm, column - 4 * mm, 10) - 4 * mm
         y = _text(canvas, "Материал", x, y, column - 4 * mm, 9, bold=True)
         y = _text(canvas, info.decor, x, y - 1 * mm, column - 4 * mm, 10) - 4 * mm
+        if info.count:
+            y = _text(canvas, "Количество", x, y, column - 4 * mm, 9, bold=True)
+            y = _text(canvas, info.count, x, y - 1 * mm, column - 4 * mm, 10) - 4 * mm
         if info.summary:
             y = _text(canvas, "Что это", x, y, column - 4 * mm, 9, bold=True)
             _text(canvas, info.summary, x, y - 1 * mm, column - 4 * mm, 10)
@@ -395,7 +406,9 @@ def album_pdf(
         y = _text(canvas, info.title, x, height - 10 * mm, text_width - 6 * mm, 18, bold=True) - 6 * mm
         y = _text(canvas, info.overall, x, y, text_width - 6 * mm, 11) - 3 * mm
         y = _text(canvas, f"Материал: {info.decor}", x, y, text_width - 6 * mm, 11) - 3 * mm
-        y = _text(canvas, f"Деталей: {len(parts)}", x, y, text_width - 6 * mm, 11) - 3 * mm
+        y = _text(canvas, f"Деталей: {sum(p.quantity for p in parts)}", x, y, text_width - 6 * mm, 11) - 3 * mm
+        if info.count:
+            y = _text(canvas, info.count, x, y, text_width - 6 * mm, 11, bold=True) - 3 * mm
         if info.author:
             y = _text(canvas, f"Автор: {info.author}", x, y, text_width - 6 * mm, 11) - 3 * mm
         y -= 3 * mm

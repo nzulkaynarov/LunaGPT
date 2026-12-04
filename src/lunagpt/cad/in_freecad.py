@@ -157,6 +157,8 @@ def _build(job: dict[str, Any], folder: str) -> dict[str, Any]:
     check("attached", not loose or len(made) == 1, ", ".join(loose), level="warn")
 
     names = job["files"]
+    # A version is built twice, for the sketch and for the album; no backup of the first save is wanted.
+    App.ParamGet("User parameter:BaseApp/Preferences/Document").SetBool("CreateBackupFiles", False)
     doc.saveAs(os.path.join(folder, names["fcstd"]))
     Import.export([p["obj"] for p in made], os.path.join(folder, names["step"]))
     os.makedirs(os.path.join(folder, "parts"), exist_ok=True)

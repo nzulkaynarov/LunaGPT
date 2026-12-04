@@ -72,7 +72,8 @@ def built(job: BuildJob, root: Path, ok: bool = True, **more: Any) -> BuildResul
         (folder / "dxf" / "P001_v01_D01-bok_LDSP16_x1.dxf").write_text("dxf")
         names = {"step": ".step", "spec": "_spec.csv", "sketch": "_eskiz.png", "sketch_pdf": "_eskiz.pdf"}
         if job.quality == "final":
-            names |= {"album": "_albom.png", "album_pdf": "_albom.pdf", "glb": ".glb", "usdz": ".usdz"}
+            names |= {"album": "_albom.png", "album_pdf": "_albom.pdf", "glb": ".glb", "usdz": ".usdz",
+                      "view_1": "_vid-1.png"}  # fmt: skip
         for role, suffix in names.items():
             files[role] = naming.version_file(job.project, job.version, suffix)
             (folder / files[role]).write_bytes(b"file")
@@ -80,9 +81,9 @@ def built(job: BuildJob, root: Path, ok: bool = True, **more: Any) -> BuildResul
         job=job.id, project=job.project, version=job.version, ok=ok, files=files,
         measured={"width_mm": 800.0, "height_mm": 2000.0, "depth_mm": 400.0},
         parts=[Part(code="bok", title="Боковина", material="LDSP16", kind="panel", length_mm=2000, width_mm=396,
-                    thickness_mm=16, edges_long=1),
+                    thickness_mm=16, edges_long=1, quantity=job.copies),
                Part(code="dno", title="Дно", material="LDSP16", kind="panel", length_mm=768, width_mm=396,
-                    thickness_mm=16)],
+                    thickness_mm=16, quantity=job.copies)],
         contacts=[Contact(a="bok", b="dno", length_mm=396)],
         **more,
     )  # fmt: skip
@@ -148,6 +149,12 @@ class World:
         await self.settle()
         return callback
 
+    async def more(self, markup: Any) -> Any:
+        """Open «Ещё» under a project's message and return the buttons that appear in its place."""
+        title = next(t for t in titles(markup) if t in ("⋯ Ещё", "➡️ Что дальше"))
+        callback = await self.press(markup, title)
+        return callback.message.edit_reply_markup.call_args.kwargs["reply_markup"]
+
     def project(self, number: int = 1) -> store.Project:
         found = next(p for p in store.projects(self.root) if p.number == number)
         return found
@@ -195,7 +202,7 @@ async def test_from_a_photo_and_a_wish_to_the_album(world: Callable[..., World])
     text, markup = w.sent()
     assert "Предлагаю: Шкаф в прихожую" in text and "800 × 2000 × 400 мм" in text
     assert "ЛДСП 16 мм, дуб светлый" in text and "без дверей" in text and "прикрепи к стене" in text
-    assert titles(markup) == ["✅ Делаем эскиз", "✏️ Изменить", "⏸ Отложить", "📥 В архив"]
+    assert titles(markup) == ["✅ Делаем эскиз", "✏️ Изменить", "⋯ Ещё", "⏸ Отложить"]
     assert "Какая ширина места?" in w.models.said_to_model() and "80 см" in w.models.said_to_model()
     assert w.project().status == "brief" and not w.jobs
 
@@ -207,7 +214,7 @@ async def test_from_a_photo_and_a_wish_to_the_album(world: Callable[..., World])
     caption, markup = w.photo()
     assert "Эскиз «Шкаф в прихожую», версия 1" in caption and "Открытый шкаф из светлого дуба." in caption
     assert "800 × 2000 × 400 мм, деталей: 2" in caption
-    assert titles(markup)[:3] == ["✅ Делаем альбом", "✏️ Изменить", "🖨 Эскиз (PDF)"]
+    assert titles(markup)[:3] == ["✅ Делаем альбом", "✏️ Изменить", "🖨 Эскиз PDF"]
     project = w.project()
     assert project.status == "sketch" and project.job is None and project.versions[0].stage == "sketch"
     assert store.script_of(w.root, project.id, 1) == SCRIPT
@@ -219,15 +226,13 @@ async def test_from_a_photo_and_a_wish_to_the_album(world: Callable[..., World])
     assert len(w.models.calls) == 3  # the album needed no model
     caption, markup = w.photo()
     assert "Альбом «Шкаф в прихожую» готов" in caption
-    for button in (
-        "🔨 Собрано",
-        "🖨 Альбом (PDF)",
-        "📱 3D-модель",
-        "💰 Сколько стоит",
-        "🛒 Покупки в список",
-        "🧬 Сделать на основе",
-    ):
-        assert button in titles(markup)
+    assert w.bot.send_photo.call_args.args[1].path.name.endswith("_v01_vid-1.png")  # the piece, not a page of A4
+    assert titles(markup) == ["🖨 Альбом PDF", "📱 3D-модель", "✏️ Изменить", "🔨 Собрано", "➡️ Что дальше", "← Проекты"]
+    later = await w.more(markup)
+    assert titles(later) == ["💰 Цены", "🛒 Покупки", "⏰ Напомнить", "📦 Для цеха", "🧬 На основе", "🏷 Название",
+                             "📥 В архив", "← Назад"]  # fmt: skip
+    callback = await w.press(later, "← Назад")
+    assert titles(callback.message.edit_reply_markup.call_args.kwargs["reply_markup"]) == titles(markup)
     assert w.project().status == "done" and w.project().versions[0].stage == "final"
     assert (
         sum(call.args[2] for call in w.count.call_args_list if call.args[1] == "projects") == 0
@@ -417,7 +422,7 @@ async def test_a_change_makes_a_new_version_from_the_last_and_keeps_the_old(worl
         (2, True, "сделай глубже на 5 см"),
     ]
     assert store.script_of(w.root, project.id, 1) == SCRIPT  # version 1 is as it was
-    assert "🗂 Версии" in titles(markup)
+    assert "🗂 Версии" in titles(await w.more(markup))
 
 
 async def test_an_earlier_version_can_be_taken_up_again_without_losing_the_later_one(
@@ -430,7 +435,7 @@ async def test_an_earlier_version_can_be_taken_up_again_without_losing_the_later
     await w.desk.on_input(member(), "глубже")
     await w.settle()
 
-    callback = await w.press(w.photo()[1], "🗂 Версии")
+    callback = await w.press(await w.more(w.photo()[1]), "🗂 Версии")
     listing = callback.message.edit_text.call_args
     assert "Версия 1 — эскиз: первая версия" in listing.args[0] and "Версия 2 — эскиз: глубже" in listing.args[0]
     await w.press(listing.kwargs["reply_markup"], "Версия 1")
@@ -447,20 +452,28 @@ async def test_an_earlier_version_can_be_taken_up_again_without_losing_the_later
 
 
 async def test_a_new_project_made_from_a_finished_one_starts_from_its_model(world: Callable[..., World]) -> None:
-    narrower = ("build", {**BUILD[1], "script": SCRIPT + " # 600", "width_mm": 600, "changed": "Ширина 800 → 600 мм."})
-    w = world(PROPOSE, BUILD, narrower)
+    w = world(PROPOSE, BUILD)
     markup = await to_sketch(w)
     await w.press(markup, "✅ Делаем альбом", shown=None)
-    await w.press(w.photo()[1], "🧬 Сделать на основе", shown=None)
-    assert w.sent()[0] == project_desk.CHANGE_PROMPT
+    later = await w.more(w.photo()[1])
+
+    # the press alone creates nothing: cancelling it leaves no empty project in the list
+    await w.press(later, "🧬 На основе", shown=None)
+    text, prompt = w.sent()
+    assert text == project_desk.FORK_PROMPT and len(store.projects(w.root)) == 1
+    await w.press(prompt, "✖ Отмена")
+    assert len(store.projects(w.root)) == 1 and not w.desk.in_session(OWNER)
+
+    # saying what should differ makes the new project and discusses the change first
+    await w.press(later, "🧬 На основе", shown=None)
+    w.models.replies.append(("propose", {**PROPOSE[1], "title": "Шкаф в детскую", "width_mm": 600}))
+    assert await w.desk.on_input(member(), "такой же, но шириной 60 см")
     copy = w.project(2)
     assert copy.title == "Шкаф в прихожую — вариант" and copy.based_on is not None and copy.based_on.version == 1
-    assert copy.status == "brief" and w.project(1).status == "done"
+    assert "сделан на основе «Шкаф в прихожую»" in w.models.said_to_model() and w.project(1).status == "done"
 
-    # the change is discussed first: the consultant is told what the project is based on
-    w.models.replies.insert(0, ("propose", {**PROPOSE[1], "title": "Шкаф в детскую", "width_mm": 600}))
-    assert await w.desk.on_input(member(), "такой же, но шириной 60 см")
-    assert "сделан на основе «Шкаф в прихожую»" in w.models.said_to_model()
+    narrower = {**BUILD[1], "script": SCRIPT + " # 600", "width_mm": 600, "changed": "Ширина 800 → 600 мм."}
+    w.models.replies.append(("build", narrower))
     await w.press(w.sent()[1], "✅ Делаем эскиз")
     said = w.models.said_to_model()
     assert SCRIPT in said and "Приведи модель в соответствие" in said  # the engineer starts from the source's model
@@ -508,7 +521,7 @@ async def test_the_library_is_private_paged_shelved_and_searchable(world: Callab
 async def test_archive_puts_a_project_away_and_brings_it_back(world: Callable[..., World]) -> None:
     w = world(PROPOSE)
     await start(w, image=None)
-    callback = await w.press(w.sent()[1], "📥 В архив")
+    callback = await w.press(await w.more(w.sent()[1]), "📥 В архив")
     assert "в архиве" in callback.message.edit_text.call_args.args[0]
     assert "В работе (0)" in w.desk.library(member())[0]
     text, markup = w.desk.library(member(), "x")
@@ -531,6 +544,38 @@ async def test_a_button_of_an_old_message_changes_nothing_and_shows_the_project_
     assert len(w.jobs) == 1 and len(w.project().versions) == 1
     text, markup = w.sent()
     assert project_desk.STALE in text and "📐 эскиз готов" in text and "✅ Делаем альбом" in titles(markup)
+
+
+async def test_what_is_left_out_is_said_before_building_and_identical_pieces_are_counted(
+    world: Callable[..., World],
+) -> None:
+    """The owner asked for a whole kitchen and got one row called «Кухня ✅ готов» (2026-12-05)."""
+    rows = ("propose", {**PROPOSE[1], "title": "Нижние тумбы для кухни", "kind": "тумба", "copies": 2,
+                        "not_included": ["верхние шкафы до потолка", "столешница",
+                                         "тумба под мойку с вырезом"]})  # fmt: skip
+    w = world(rows, BUILD)
+    await start(w, "хочу кухню как на фото, по 3 метра с обеих сторон", image=None)
+    text, markup = w.sent()
+    assert "Предлагаю: Нижние тумбы для кухни" in text
+    assert "❗ В этот проект не входит:" in text and "• верхние шкафы до потолка" in text and "• столешница" in text
+    assert "Количество: 2 одинаковых" in text and "посчитаю на все" in text
+    assert "следующим шагом" not in text
+
+    await w.press(markup, "✅ Делаем эскиз")
+    assert w.jobs[0].copies == 2
+    assert "В модель не входит, не строй это: верхние шкафы до потолка" in w.models.said_to_model()
+    await w.press(w.photo()[1], "✅ Делаем альбом", shown=None)
+    caption, markup = w.photo()
+    assert "В этот проект не вошло: верхние шкафы до потолка; столешница" in caption
+    assert "«➕ Новый проект»" in caption
+
+    await w.press(await w.more(markup), "🛒 Покупки", shown=None)
+    await w.press(w.sent()[1], "👤 В мой личный список")
+    items = w.add_to_list.call_args.args[2]
+    assert any("Конфирмат" in item and "4 шт." in item for item in items)  # two joints' worth: one per piece
+    callback = await w.press(w.desk.library(member(), "d")[1], "Нижние тумбы для кухни")
+    card = callback.message.edit_text.call_args.args[0]
+    assert "Количество: 2 одинаковых" in card and "Не входит: верхние шкафы до потолка" in card
 
 
 async def test_two_quick_presses_start_one_build(world: Callable[..., World]) -> None:
@@ -571,7 +616,7 @@ async def test_files_come_in_the_format_the_person_chose_with_the_hint_that_form
 ) -> None:
     w = world(PROPOSE, BUILD)
     markup = await to_album(w)
-    await w.press(markup, "🖨 Альбом (PDF)", shown=None)
+    await w.press(markup, "🖨 Альбом PDF", shown=None)
     assert w.bot.send_document.call_args.args[1].filename == "P001-shkaf-v-prihozhuyu_v01_albom.pdf"
 
     await w.press(markup, "📱 3D-модель", shown=None)
@@ -587,7 +632,7 @@ async def test_files_come_in_the_format_the_person_chose_with_the_hint_that_form
     await w.press(choose, "Android и браузер (.glb)")
     assert w.bot.send_document.call_args.args[1].filename.endswith("_v01.glb")
 
-    await w.press(markup, "📦 Файлы для цеха", shown=None)
+    await w.press(await w.more(markup), "📦 Для цеха", shown=None)
     packed = w.bot.send_document.call_args.args[1]
     assert packed.filename == "P001-shkaf-v-prihozhuyu_v01_dlya-tseha.zip"
     names = zipfile.ZipFile(io.BytesIO(packed.data)).namelist()
@@ -602,7 +647,8 @@ async def test_after_the_album_the_project_leads_into_real_life(world: Callable[
     w = world(PROPOSE, BUILD)
     markup = await to_album(w)
 
-    await w.press(markup, "🛒 Покупки в список", shown=None)
+    later = await w.more(markup)
+    await w.press(later, "🛒 Покупки", shown=None)
     text, choose = w.sent()
     assert titles(choose) == ["🏠 В семейные «Покупки»", "👤 В мой личный список"]
     await w.press(choose, "👤 В мой личный список")
@@ -612,28 +658,28 @@ async def test_after_the_album_the_project_leads_into_real_life(world: Callable[
     assert any("Конфирмат" in item and "2 шт." in item for item in items)
     assert w.sent()[0] == "Добавила в список."
 
-    await w.press(markup, "💰 Сколько стоит", shown=None)
+    await w.press(later, "💰 Цены", shown=None)
     system, question = w.search_chat.call_args.args
     assert "Шкаф в прихожую, 800 × 2000 × 400 мм" in question and "Ташкент" in question and "Конфирмат" in question
     assert "ничего не выдумывай" in question
     assert w.sent()[0] == "💰 От 900 тысяч до 1,3 млн сумов."
 
-    await w.press(markup, "⏰ Напомнить", shown=None)
+    await w.press(later, "⏰ Напомнить", shown=None)
     w.ask_reminder.assert_awaited_once_with(OWNER)
 
     await w.press(markup, "🔨 Собрано", shown=None)
     text, markup = w.sent()
     assert "собрано!" in text and w.project().status == "built"
-    assert titles(markup)[:2] == ["🧬 Сделать на основе", "✏️ Изменить"]  # a built piece still leads somewhere
+    assert "🧬 На основе" in titles(markup) and "✏️ Изменить" in titles(markup)  # a built piece still leads on
 
 
 async def test_price_says_so_when_it_cannot_be_found(world: Callable[..., World]) -> None:
     w = world(PROPOSE, BUILD)
     markup = await to_album(w)
     w.search_chat.side_effect = httpx.ConnectError("search down")
-    await w.press(markup, "💰 Сколько стоит", shown=None)
+    await w.press(await w.more(markup), "💰 Цены", shown=None)
     text, markup = w.sent()
-    assert text == project_desk.NO_PRICE and "🖨 Альбом (PDF)" in titles(markup)
+    assert text == project_desk.NO_PRICE and "🖨 Альбом PDF" in titles(markup)
 
 
 # ------------------------------------------------------------------------------------- from the ordinary chat
@@ -642,9 +688,10 @@ async def test_price_says_so_when_it_cannot_be_found(world: Callable[..., World]
 async def test_a_wish_in_the_ordinary_chat_becomes_a_project_with_its_photo(world: Callable[..., World]) -> None:
     w = world(ASK)
     said = await w.desk.offer(member(), "хочу такой шкаф в прихожую", (b"photo-bytes", "image/png"))
-    assert "Начать проект" in said
-    text, markup = w.sent()
-    assert text == project_desk.OFFER
+    assert "под твоим ответом" in said
+    w.bot.send_message.assert_not_called()  # no message of its own: the button goes under Luna's reply
+    markup = w.desk.offer_markup(OWNER)
+    assert titles(markup) == ["🏗 Начать проект"] and w.desk.offer_markup(OWNER) is None  # under one reply only
     await w.press(markup, "🏗 Начать проект")
     assert "Какая ширина места?" in w.sent()[0]
     project = w.project()
@@ -674,13 +721,9 @@ async def test_the_consultant_gets_what_is_known_and_a_proposal_without_sizes_is
     asked = await project_llm.consult(models, None, "шкаф", {})
     assert len(asked.args["options"]) == project_llm.MAX_OPTIONS and asked.args["recommended"] is None
     prompt = project_llm.CONSULTANT_PROMPT
-    for rule in (
-        "не инженер",
-        "по одному вопросу",
-        "Размеры по фото определить нельзя",
-        "проще или дешевле купить",
-        "`aside`",
-    ):
+    for rule in ("не инженер", "по одному вопросу", "Размеры по фото определить нельзя", "проще или дешевле купить",
+                 "`aside`", "в женском роде", "Кухню, гардеробную или гарнитур целиком пока построить нельзя",
+                 "Не обещай сделать это «следующим шагом»", "то, что будет построено на самом деле"):  # fmt: skip
         assert rule in prompt
 
 
@@ -751,9 +794,10 @@ async def test_the_chat_model_may_offer_or_find_a_project_only_for_who_has_the_s
     assert {"offer_project", "find_project"} <= set(names)
     assert "«🏗 Проекты»" in names["offer_project"].prompt and "готовой мебели" in names["offer_project"].prompt
 
+    assert "целиком пока не строишь" in names["offer_project"].prompt  # a kitchen is not promised
     said = await names["offer_project"].run({"idea": "хочу такой шкаф"})
-    assert said.startswith("Человеку показано:") and w.sent()[0] == project_desk.OFFER
-    await w.press(w.sent()[1], "🏗 Начать проект")  # the photo of the chat goes into the project with the wish
+    assert said.startswith("Человеку показано:")
+    await w.press(w.desk.offer_markup(OWNER), "🏗 Начать проект")  # the chat's photo goes in with the wish
     assert w.project(2).photos == ["refs/01.jpg"] and w.project(2).chat[0].text == "[фото] хочу такой шкаф"
 
     said = await names["find_project"].run({"query": "тумба"})

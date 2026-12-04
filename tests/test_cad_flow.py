@@ -49,6 +49,19 @@ def test_every_situation_has_a_way_forward_and_a_way_to_leave(in_conversation: b
     assert set(flow.STATUS_LABELS) == set(flow.SITUATIONS)
 
 
+def test_buttons_fit_a_phone_and_the_main_choices_stay_few() -> None:
+    """Two buttons share a row; a longer title is cut off with «…» (seen on the owner's phone, 2026-12-05)."""
+    for project in _projects():
+        for in_conversation in (False, True):
+            listed = flow.moves(project, in_conversation)
+            for move in listed:
+                words = move.title.split(" ", 1)[1]  # after the emoji or the arrow
+                assert move.wide or len(words) <= flow.MAX_TITLE, f"{move.title!r} will be cut off"
+            main = [move for move in listed if not move.more]
+            assert len(main) <= 5, f"{flow.situation(project)}: {len(main)} choices at once"
+            assert any(move.kind == "leave" for move in main)  # the way out is never hidden behind «Ещё»
+
+
 def test_anything_decided_can_be_changed_and_a_failure_offers_another_try() -> None:
     for project in _projects():
         where = flow.situation(project)
@@ -65,6 +78,9 @@ def test_anything_decided_can_be_changed_and_a_failure_offers_another_try() -> N
 
 def test_a_finished_project_leads_on_into_real_life_and_into_the_next_project() -> None:
     done = Project(id="P001-x", number=1, title="Шкаф", owner=1, status="done", versions=[Version(number=1, ok=True)])
+    assert [move.title for move in flow.moves(done) if not move.more] == [
+        "🖨 Альбом PDF", "📱 3D-модель", "✏️ Изменить", "🔨 Собрано", "← Проекты",
+    ]  # fmt: skip
     codes = [move.code for move in flow.moves(done)]
     for move in (flow.BUILT, flow.SHOPPING, flow.REMIND, flow.PRICE, flow.FORK, flow.MODEL_3D, flow.ALBUM_FILE):
         assert move.code in codes

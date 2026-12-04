@@ -59,7 +59,9 @@ def _door_hinges(height_mm: float) -> int:
     return 5
 
 
-def kit(parts: list[Part], contacts: list[Contact]) -> Kit:
+def kit(parts: list[Part], contacts: list[Contact], copies: int = 1) -> Kit:
+    """`parts` carry their own quantity; `contacts` describe one piece, so its joints are counted
+    once per copy."""
     by_code = {p.code: p for p in parts}
     area: dict[str, float] = {}
     edge_mm = 0.0
@@ -84,9 +86,9 @@ def kit(parts: list[Part], contacts: list[Contact]) -> Kit:
     return Kit(
         sheets=sheets,
         edge_m=round(edge_mm * EDGE_RESERVE / 1000, 1),
-        confirmats=confirmats,
+        confirmats=confirmats * copies,
         shelf_supports=4 * sum(p.quantity for p in parts if p.kind == "shelf"),
-        back_nails=back_nails,
+        back_nails=back_nails * copies,
         hinges=sum(_door_hinges(p.length_mm) * p.quantity for p in doors),
         handles=sum(p.quantity for p in doors),
     )

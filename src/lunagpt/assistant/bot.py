@@ -819,7 +819,8 @@ class LunaBot:
             async with self._sessions() as db:
                 await access.record_spend(db, user_id, sum(costs), today)
         await self._count(user_id, "chat", sum(costs))
-        sent = await send_model_reply(self._bot, user_id, reply)
+        # An offer to start a project made during this reply: its button goes under the reply itself.
+        sent = await send_model_reply(self._bot, user_id, reply, self.projects.offer_markup(user_id))
         await self.feedback.remember(user_id, sent, trace_id)
         await self._react(user_id, message_id, DONE_REACTION if member.role == "kid" else None)
         if speak and not stopped:

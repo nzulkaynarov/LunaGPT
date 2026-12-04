@@ -69,6 +69,10 @@ NEW_PROMPT = (
 CHANGE_PROMPT = "✏️ Напиши, что изменить в проекте, ответом на это сообщение."
 SEARCH_PROMPT = "🔎 Напиши слово из названия проекта ответом на это сообщение: «тумба», «прихожая»."
 RENAME_PROMPT = "🏷 Напиши новое название проекта ответом на это сообщение."
+FORK_PROMPT = (
+    "🧬 Сделаю новый проект на основе этого, оригинал не трону. Напиши, что в новом должно быть иначе, ответом "
+    "на это сообщение: «такой же, но шириной 60 см», «с дверями»."
+)
 PROMPTS = {"new": NEW_PROMPT, "change": CHANGE_PROMPT, "search": SEARCH_PROMPT, "rename": RENAME_PROMPT}
 CANCEL = "c"  # «✖ Отмена» under a prompt of this section
 EMPTY_SHELF = {
@@ -120,7 +124,6 @@ PRICE_PROMPT = (
 NO_PRICE = (
     "Не получилось узнать цены: поиск или модели сейчас недоступны. Количество есть в альбоме, на листе «Что купить»."
 )
-OFFER = "🏗 Могу сделать из этого проект: расспрошу, предложу вариант, а после твоего «да» построю эскиз и альбом."
 OFFER_BUTTON = "🏗 Начать проект"
 FOUND_NONE = "Не нашла проектов по слову «{query}». Все твои проекты — в «🏗 Проекты»."
 BUILT_NOTE = "🔨 Отлично, «{title}» собрано! Если захочешь похожую вещь, нажми «🧬 Сделать на основе»."
@@ -165,11 +168,24 @@ def sizes_text(asked: Requirements) -> str:
     return f"{asked.width_mm:g} × {asked.height_mm:g} × {asked.depth_mm:g} мм"
 
 
-def moves_keyboard(project: Project, in_conversation: bool = False) -> InlineKeyboardMarkup:
-    """The buttons the project's situation allows, in the order lunagpt.cad.flow gives them."""
-    return InlineKeyboardMarkup(
-        inline_keyboard=_rows([_button(m.title, m.code, project.number) for m in flow.moves(project, in_conversation)])
-    )
+MORE, LESS = "mo", "mb"  # open «Ещё» under a project's message, and close it again
+
+
+def moves_keyboard(project: Project, in_conversation: bool = False, more: bool = False) -> InlineKeyboardMarkup:
+    """The buttons the project's situation allows. The few main choices are on the message itself, the
+    main one on a row of its own; the rest wait behind one button, so no title is cut off on a phone."""
+    allowed = flow.moves(project, in_conversation)
+    later = [m for m in allowed if m.more]
+    if more:
+        rows = _rows([_button(m.title, m.code, project.number) for m in later])
+        return InlineKeyboardMarkup(inline_keyboard=[*rows, [_button("← Назад", LESS, project.number)]])
+    main = [m for m in allowed if not m.more]
+    rows = [[_button(m.title, m.code, project.number)] for m in main if m.wide]
+    small = [_button(m.title, m.code, project.number) for m in main if not m.wide]
+    if later:
+        title = "➡️ Что дальше" if project.status == "done" and flow.situation(project) == "done" else "⋯ Ещё"
+        small.insert(max(len(small) - 1, 0), _button(title, MORE, project.number))  # the way out stays last
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, *_rows(small)])
 
 
 def card_text(project: Project) -> str:
@@ -183,6 +199,10 @@ def card_text(project: Project) -> str:
         lines.append(f"Сделан на основе «{project.based_on.title}», версия {project.based_on.version}")
     if store.built_versions(project):
         lines.append(f"Версий: {len(store.built_versions(project))}")
+    if project.brief.copies > 1:
+        lines.append(f"Количество: {project.brief.copies} одинаковых")
+    if project.brief.not_included:
+        lines.append("Не входит: " + "; ".join(project.brief.not_included))
     if project.failure:
         lines.append(f"Не получилось: {project.failure}")
     lines.append(
@@ -199,6 +219,11 @@ def brief_card(project: Project) -> str:
     lines.append(f"Материал: {SHEETS[brief.material].title}, {decor}")
     if brief.simplifications:
         lines += ["", "Что упростила:", *(f"• {line}" for line in brief.simplifications)]
+    if brief.copies > 1:
+        lines.append(f"Количество: {brief.copies} одинаковых. Построю одно, а детали и покупки посчитаю на все.")
+    if brief.not_included:
+        lines += ["", "❗ В этот проект не входит:", *(f"• {line}" for line in brief.not_included)]
+        lines.append("Это можно сделать отдельными проектами.")
     if brief.warnings:
         lines += ["", "Что важно учесть:", *(f"• {line}" for line in brief.warnings)]
     if project.based_on is not None:
@@ -240,6 +265,7 @@ class ProjectDesk:
         self._place_of = place_of
         self._sessions: dict[int, Session] = {}
         self._seeds: Previews[Seed] = Previews()
+        self._offers: dict[int, str] = {}  # an offer made during a reply that has not been sent yet
         self._watching: dict[str, asyncio.Task[None]] = {}
         self._tasks: set[asyncio.Task[None]] = set()
 
@@ -343,10 +369,15 @@ class ProjectDesk:
         if not self.installed:
             return "Раздел проектов не установлен."
         seed = Seed(text=text, image=photo[0] if photo else None, image_type=photo[1] if photo else "image/jpeg")
-        token = self._seeds.keep(member.telegram_id, seed)
-        markup = InlineKeyboardMarkup(inline_keyboard=[[_button(OFFER_BUTTON, "st", token)]])
-        await self._send(member.telegram_id, OFFER, markup)
-        return "Кнопка «🏗 Начать проект» показана."
+        self._offers[member.telegram_id] = self._seeds.keep(member.telegram_id, seed)
+        return "Кнопка «🏗 Начать проект» появится под твоим ответом."
+
+    def offer_markup(self, user_id: int) -> InlineKeyboardMarkup | None:
+        """The button for an offer just made, once: the bot puts it under the reply that mentions it."""
+        token = self._offers.pop(user_id, None)
+        if token is None:
+            return None
+        return InlineKeyboardMarkup(inline_keyboard=[[_button(OFFER_BUTTON, "st", token)]])
 
     # ------------------------------------------------------------------ the conversation
 
@@ -371,6 +402,14 @@ class ProjectDesk:
             store.save(self._root, project)
             await self._card(member, project, "🏷 Переименовала.")
             return True
+        if session.mode == "fork" and project is not None:
+            latest = store.built_versions(project)
+            source, project = (
+                project,
+                store.fork(self._root, project, latest[-1].number if latest else 1, f"{project.title} — вариант"),
+            )
+            self._enter(user_id, "talk", project.number)
+            await self._send(user_id, f"🧬 Новый проект «{project.title}» на основе «{source.title}».")
         if session.mode == "change" and project is not None and project.status != "talk" and project.versions:
             self.leave(user_id)
             await self._start_design(member, project, change=text)
@@ -445,6 +484,8 @@ class ProjectDesk:
             description=str(args.get("description") or "").strip(),
             simplifications=[str(s).strip() for s in args.get("simplifications") or [] if str(s).strip()],
             warnings=[str(s).strip() for s in args.get("warnings") or [] if str(s).strip()],
+            not_included=[str(s).strip() for s in args.get("not_included") or [] if str(s).strip()],
+            copies=int(args.get("copies") or 1),
         )
         if project.status == "talk":
             project.status = "brief"
@@ -554,7 +595,7 @@ class ProjectDesk:
         return BuildJob(
             project=project.id, version=version, script=script, requirements=asked, decor=project.decor,
             quality="final" if quality == "final" else "sketch", title=project.title, author=member.name,
-            summary=summary, assembly=assembly,
+            summary=summary, assembly=assembly, copies=project.brief.copies,
         )  # fmt: skip
 
     async def _start_album(self, member: AssistantMember, project: Project) -> None:
@@ -655,7 +696,13 @@ class ProjectDesk:
                 f"✅ Альбом «{project.title}» готов.",
                 "В нём картинки, виды с размерами, список деталей для цеха, что купить и порядок сборки.",
             ]
-            picture = result.files.get("album")
+            if project.brief.not_included:
+                lines.append(
+                    "В этот проект не вошло: " + "; ".join(project.brief.not_included) + ". Это отдельные проекты: "
+                    "«🏗 Проекты» → «➕ Новый проект»."
+                )
+            # The picture of the piece, not the album's first page: a page of A4 cannot be read in a chat.
+            picture = result.files.get("view_1") or result.files.get("album")
         caption = "\n\n".join(line for line in lines if line)
         markup = moves_keyboard(project)
         try:
@@ -729,7 +776,9 @@ class ProjectDesk:
         if result is None or self._search_chat is None:
             await self._send(member.telegram_id, NO_PRICE, moves_keyboard(project))
             return
-        items = "\n".join(f"- {line}" for line in shopping_lines(kit(result.parts, result.contacts)))
+        items = "\n".join(
+            f"- {line}" for line in shopping_lines(kit(result.parts, result.contacts, project.brief.copies))
+        )
         place = self._place_of(member) if self._place_of is not None else ""
         question = PRICE_PROMPT.format(
             title=project.title, overall=sizes_text(project.requirements), items=items, place=place or "не указано"
@@ -784,6 +833,11 @@ class ProjectDesk:
         if code == "o":
             self.leave(user_id)
             await self._edit(callback, card_text(project), moves_keyboard(project))
+            return
+        if code in (MORE, LESS):
+            if isinstance(callback.message, Message):
+                with contextlib.suppress(TelegramAPIError):
+                    await callback.message.edit_reply_markup(reply_markup=moves_keyboard(project, more=code == MORE))
             return
         if code == "q":
             await self._answer_option(callback, member, project, args)
@@ -884,11 +938,9 @@ class ProjectDesk:
             store.save(self._root, project)
             await self._card(member, project, BUILT_NOTE.format(title=project.title))
         elif code == flow.FORK.code:
-            latest = project.latest()
-            copy = store.fork(self._root, project, latest.number if latest else 1, f"{project.title} — вариант")
-            self._enter(user_id, "change", copy.number)
-            await self._card(member, copy, f"🧬 Сделала новый проект на основе «{project.title}». Оригинал не тронут.")
-            await send_prompt(self._bot, user_id, CHANGE_PROMPT, f"{PREFIX}:{CANCEL}")
+            # Nothing is created yet: a press followed by «✖ Отмена» must not leave an empty project behind.
+            self._enter(user_id, "fork", project.number)
+            await send_prompt(self._bot, user_id, FORK_PROMPT, f"{PREFIX}:{CANCEL}")
         elif code == flow.ARCHIVE.code:
             project.archived = True
             store.save(self._root, project)
@@ -929,7 +981,10 @@ class ProjectDesk:
             if result is None or self._add_to_list is None:
                 await self._send(user_id, "Список покупок появится после альбома.", moves_keyboard(project))
                 return
-            items = [f"{line} — для «{project.title}»" for line in shopping_lines(kit(result.parts, result.contacts))]
+            items = [
+                f"{line} — для «{project.title}»"
+                for line in shopping_lines(kit(result.parts, result.contacts, project.brief.copies))
+            ]
             said = await self._add_to_list(member, "Покупки" if arg == "f" else "Мои дела", items, arg != "f")
             await self._send(user_id, said, moves_keyboard(project))
             return

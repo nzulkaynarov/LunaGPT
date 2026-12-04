@@ -43,6 +43,7 @@ class BuildJob(BaseModel):
     # pictures and the 3D files, minutes. The expensive one runs after the person agreed to the sketch.
     quality: Literal["sketch", "final"] = "sketch"
     title: str = ""  # the project's name as the person sees it, for the printed pages
+    copies: int = 1  # identical pieces to make: the cut list and the shopping list count every one
     author: str = ""  # whose project it is, as Luna calls the person; printed on every page
     summary: str = ""  # one or two plain sentences about the piece
     assembly: list[str] = Field(default_factory=list)  # the assembly steps, for the album

@@ -23,34 +23,37 @@ Kind = Literal["forward", "back", "leave", "more"]
 @dataclass(frozen=True)
 class Move:
     code: str  # goes into the button's callback data
-    title: str
+    title: str  # at most 12 characters after the emoji: two buttons share a row on a phone
     kind: Kind
+    wide: bool = False  # the main thing to do now: a row of its own
+    more: bool = False  # useful but not now: behind «⋯ Ещё», so the main choices stay few
 
 
 # What may be pressed, by code. The titles are what the person reads on the button.
-SKIP = Move("qs", "⏭ Пропустить вопрос", "forward")
-SKETCH = Move("ok", "✅ Делаем эскиз", "forward")
-ALBUM = Move("al", "✅ Делаем альбом", "forward")
-RETRY = Move("rt", "🔁 Попробовать снова", "forward")
-RESUME = Move("go", "▶️ Продолжить", "forward")
+SKIP = Move("qs", "⏭ Пропустить", "forward")
+SKETCH = Move("ok", "✅ Делаем эскиз", "forward", wide=True)
+ALBUM = Move("al", "✅ Делаем альбом", "forward", wide=True)
+RETRY = Move("rt", "🔁 Попробовать снова", "forward", wide=True)
+RESUME = Move("go", "▶️ Продолжить", "forward", wide=True)
 BUILT = Move("bt", "🔨 Собрано", "forward")
-RESTORE = Move("un", "↩️ Вернуть из архива", "forward")
+RESTORE = Move("un", "↩️ Вернуть из архива", "forward", wide=True)
 CHANGE = Move("ch", "✏️ Изменить", "back")
-VERSIONS = Move("vs", "🗂 Версии", "back")
+VERSIONS = Move("vs", "🗂 Версии", "back", more=True)
 PAUSE = Move("p", "⏸ Отложить", "leave")
 LIST = Move("l", "← Проекты", "leave")
-ARCHIVE = Move("ar", "📥 В архив", "leave")
-SKETCH_FILE = Move("fe", "🖨 Эскиз (PDF)", "more")
-ALBUM_FILE = Move("fa", "🖨 Альбом (PDF)", "more")
+ARCHIVE = Move("ar", "📥 В архив", "leave", more=True)
+SKETCH_FILE = Move("fe", "🖨 Эскиз PDF", "more")
+ALBUM_FILE = Move("fa", "🖨 Альбом PDF", "more")
 MODEL_3D = Move("3d", "📱 3D-модель", "more")
-SHOP_FILES = Move("fs", "📦 Файлы для цеха", "more")
-PRICE = Move("pr", "💰 Сколько стоит", "more")
-SHOPPING = Move("sh", "🛒 Покупки в список", "more")
-REMIND = Move("rm", "⏰ Напомнить", "more")
-FORK = Move("fk", "🧬 Сделать на основе", "more")
+SHOP_FILES = Move("fs", "📦 Для цеха", "more", more=True)
+PRICE = Move("pr", "💰 Цены", "more", more=True)
+SHOPPING = Move("sh", "🛒 Покупки", "more", more=True)
+REMIND = Move("rm", "⏰ Напомнить", "more", more=True)
+FORK = Move("fk", "🧬 На основе", "more", more=True)
 # Once the piece is built, the next step is the next piece: the same button, now the way forward.
-NEXT = Move("fk", "🧬 Сделать на основе", "forward")
-RENAME = Move("rn", "🏷 Переименовать", "more")
+NEXT = Move("fk", "🧬 На основе", "forward")
+RENAME = Move("rn", "🏷 Название", "more", more=True)
+MAX_TITLE = 12  # characters after the emoji in a button that shares its row
 
 Situation = Literal["archived", "building", "failed", "talk", "brief", "sketch", "done", "built"]
 SITUATIONS: tuple[Situation, ...] = ("archived", "building", "failed", "talk", "brief", "sketch", "done", "built")
@@ -85,15 +88,15 @@ def moves(project: Project, in_conversation: bool = False) -> list[Move]:
     if where == "talk":
         skip = [SKIP] if project.question is not None and project.question.recommended is not None else []
         resume = [] if in_conversation else [RESUME]
-        return [*resume, *skip, leave, ARCHIVE]
+        return [*resume, *skip, leave, *([] if in_conversation else [ARCHIVE])]
     if where == "brief":
         return [SKETCH, CHANGE, *has_versions, leave, ARCHIVE]
     if where == "sketch":
         return [ALBUM, CHANGE, SKETCH_FILE, *has_versions, leave, ARCHIVE]
-    after = [ALBUM_FILE, MODEL_3D, SHOP_FILES, PRICE, SHOPPING, REMIND]
     if where == "done":
-        return [BUILT, CHANGE, *after, FORK, *has_versions, RENAME, leave, ARCHIVE]
-    return [NEXT, CHANGE, ALBUM_FILE, MODEL_3D, SHOP_FILES, *has_versions, RENAME, leave, ARCHIVE]
+        later = [PRICE, SHOPPING, REMIND, SHOP_FILES, FORK, *has_versions, RENAME, ARCHIVE]
+        return [ALBUM_FILE, MODEL_3D, CHANGE, BUILT, *later, leave]
+    return [ALBUM_FILE, MODEL_3D, CHANGE, NEXT, SHOP_FILES, *has_versions, RENAME, ARCHIVE, leave]
 
 
 STATUS_LABELS: dict[Situation, str] = {

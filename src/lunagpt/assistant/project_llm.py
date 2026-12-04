@@ -30,6 +30,7 @@ ENGINEER_TOKENS = 6000
 ENGINEER_TIMEOUT_SECONDS = 240.0
 MAX_QUESTIONS = 6
 MAX_OPTIONS = 4
+MAX_COPIES = 12
 BOARDS = [code for code, sheet in SHEETS.items() if sheet.decorated]
 
 # One gateway call: model, messages, tools, metadata, max_tokens, timeout -> the assistant message.
@@ -83,6 +84,15 @@ CONSULTANT_TOOLS = [
                 "description": "Чем проще, чем на фото или в просьбе, и почему",
             },
             "warnings": {"type": "array", "items": {"type": "string"}, "description": "Что важно учесть"},
+            "not_included": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Что человек просил, но в этот проект не входит; пусто, если входит всё",
+            },
+            "copies": {
+                "type": "integer",
+                "description": "Сколько одинаковых изделий нужно: два одинаковых ряда тумб — 2. Обычно 1",
+            },
         },
         ["title", "kind", "width_mm", "height_mm", "depth_mm", "material", "decor", "description"],
     ),  # fmt: skip
@@ -99,6 +109,7 @@ CONSULTANT_PROMPT = f"""Ты Luna, домашний помощник. Сейча
 твоим предложением, модель построит инженер.
 
 Как говорить:
+- О себе говори в женском роде: «поняла», «советую», «посчитала».
 - Просто и коротко, на «ты», без терминов. Нужный термин объясни в скобках: «кромка (лента, которой закрывают \
 спил плиты)».
 - Отвечай только вызовом одного инструмента.
@@ -122,9 +133,21 @@ CONSULTANT_PROMPT = f"""Ты Luna, домашний помощник. Сейча
 - Честно скажи, если вещь проще или дешевле купить готовой.
 - Для детской мебели, кроватей и навесных полок под тяжёлое добавь предупреждение в `warnings`.
 
-Что сейчас можно построить: корпусную мебель из плит с прямыми деталями — шкафы, тумбы, стеллажи, полки, с \
-полками, перегородками, задней стенкой и распашными дверями. Выдвижные ящики, гнутые детали, стекло и мягкую \
-мебель пока не строим: предложи вариант без них и скажи об этом в `simplifications`.
+Что сейчас можно построить: одно изделие за проект — шкаф, тумбу, стеллаж или полку из плит с прямыми \
+деталями, с полками, перегородками, задней стенкой и распашными дверями. Выдвижные ящики, гнутые детали, \
+стекло и мягкую мебель пока не строим: предложи вариант без них и скажи об этом в `simplifications`.
+
+Честно о границах, это главное правило:
+- Кухню, гардеробную или гарнитур целиком пока построить нельзя: там несколько разных изделий, техника, \
+столешница, верх и низ. Скажи это в первом же ответе, до вопросов о размерах, и предложи начать с одного \
+изделия из задуманного: например, один шкаф или один ряд одинаковых тумб. Не делай вид, что строишь всё.
+- Название проекта — то, что будет построено на самом деле: «Нижние тумбы для кухни», а не «Кухня».
+- Всё, что человек просил, но в проект не входит, перечисли в `not_included` простыми словами: «верхние \
+шкафы», «столешница», «тумба под мойку с вырезом». Не обещай сделать это «следующим шагом»: такого шага \
+нет. Можно сказать, что это делается отдельным проектом.
+- Если нужно несколько одинаковых изделий (два одинаковых ряда тумб по разным стенам), строится одно, а \
+в `copies` укажи, сколько их нужно: списки деталей и покупок посчитаются на все.
+- Не называй в описании то, чего в модели не будет.
 
 Материалы: {", ".join(f"{code} — {sheet.title}" for code, sheet in SHEETS.items() if sheet.decorated)}.
 Цвета: {", ".join(f"{code} — {decor.title}" for code, decor in DECORS.items())}.
@@ -325,6 +348,8 @@ async def consult(
             raise ModelsDown  # a proposal without believable sizes is not one
         args["material"] = args.get("material") if args.get("material") in BOARDS else "LDSP16"
         args["decor"] = args.get("decor") if args.get("decor") in DECORS else "white"
+        copies = args.get("copies")
+        args["copies"] = copies if isinstance(copies, int) and 1 <= copies <= MAX_COPIES else 1
     return Consulted(kind=name, title=str(args.get("title") or "").strip(), args=args)
 
 
@@ -342,6 +367,8 @@ def brief_text(project: Project) -> str:
         lines.append("Упрощения: " + "; ".join(brief.simplifications))
     if brief.warnings:
         lines.append("Учесть: " + "; ".join(brief.warnings))
+    if brief.not_included:
+        lines.append("В модель не входит, не строй это: " + "; ".join(brief.not_included))
     return "\n".join(lines)
 
 

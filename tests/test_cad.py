@@ -290,6 +290,15 @@ def test_kit_counts_fasteners_from_the_joints_of_the_measured_model() -> None:
     assert found.edge_m == round((2000 * 2 + 768 * 3 + 1990) * 1.1 / 1000, 1)
 
 
+def test_identical_pieces_multiply_the_boards_and_the_fasteners() -> None:
+    one = kit(CABINET, JOINTS)
+    pair = [part.model_copy(update={"quantity": 2}) for part in CABINET]
+    two = kit(pair, JOINTS, copies=2)
+    assert (two.confirmats, two.back_nails) == (one.confirmats * 2, one.back_nails * 2)
+    assert (two.shelf_supports, two.hinges, two.handles) == (8, 8, 2)
+    assert two.edge_m == pytest.approx(one.edge_m * 2, abs=0.1) and two.sheets["LDSP16"] == 3
+
+
 def test_sheets_are_counted_with_the_waste_of_laying_parts_out() -> None:
     small = [_part(f"p{i}", "panel", 2000, 600) for i in range(3)]  # 3.6 m2: one 5.03 m2 sheet is enough
     assert kit(small, []).sheets == {"LDSP16": 1}
@@ -400,7 +409,12 @@ def test_album_adds_the_cut_list_the_shopping_list_the_steps_and_the_caveat(
               "Список деталей для цеха", "Что купить", "Порядок сборки"]  # fmt: skip
     for title, text in zip(titles, pages, strict=True):
         assert title in text
-    assert "Автор: Мария" in pages[0] and "Деталей: 7" in pages[0]
+    assert "Автор: Мария" in pages[0] and "Деталей: 7" in pages[0] and "одинаковых" not in pages[0]
+    twice = sheets.Info(**{**INFO.__dict__, "copies": 2})
+    sheets.album_pdf(path, twice, DRAWING, [], CABINET, kit(CABINET, JOINTS, 2), steps)
+    again = _pages(path)
+    assert "Нужно 2 одинаковых изделия: на картинках одно, списки посчитаны на все." in again[0]
+    assert "Количество" in again[1]  # and on the overview sheet a person prints
     assert "масштаб" not in pages[2]  # a turned view has no true sizes, so it claims no scale
     assert "ХДФ 4 мм (задняя стенка)" in pages[6] and "2000" in pages[6]
     assert "Конфирмат (евровинт) 7×50 мм и столько же заглушек в цвет: 12 шт." in pages[7]
