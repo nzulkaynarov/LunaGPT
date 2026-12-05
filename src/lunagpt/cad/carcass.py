@@ -140,8 +140,8 @@ def advice(spec: Carcass) -> list[Advice]:
     if spec.shelves and limit is not None and clear > limit:
         out.append(
             Advice(
-                f"Полка длиной {clear:.0f} мм под «{HOLDS[spec.holds]}» прогнётся: для плиты {spec.board:.0f} мм "
-                f"предел около {limit:.0f} мм. Добавьте перегородку или возьмите плиту толще.",
+                f"Полка {clear:.0f} мм под «{HOLDS[spec.holds]}» прогнётся: для плиты {spec.board:.0f} мм предел "
+                f"около {limit:.0f} мм. Добавьте перегородку или возьмите плиту толще.",
                 "расчёт по норме прогиба ГОСТ 16371-2014, п. 5.2.30",
                 "calculation",
             )
@@ -171,7 +171,7 @@ def advice(spec: Carcass) -> list[Advice]:
     if spec.height >= TALL_MM:
         out.append(
             Advice(
-                "Вещь высокая: прикрепите её к стене, чтобы не опрокинулась. Это мера безопасности, нормы на это нет.",
+                "Вещь высокая: прикрепите её к стене, чтобы не опрокинулась. Это совет, а не норма.",
                 "практика",
                 "practice",
             )
@@ -213,7 +213,7 @@ def script(spec: Carcass) -> str:
         f"dim({_vector((0, 0, 0))}, {_vector((0, 0, h))}, side='left')",
     ]
     front = -t if spec.doors else 0.0
-    side_view = ["view('left', title='Вид слева')", f"dim({_vector((0, front, 0))}, {_vector((0, spec.depth, 0))})"]
+    side_view = ["view('left', title='Вид сбоку')", f"dim({_vector((0, front, 0))}, {_vector((0, spec.depth, 0))})"]
     lines.append("sheet('Общий вид')")
     if spec.doors:
         lines += ["view('front', title='Вид спереди')", *overall, *side_view]

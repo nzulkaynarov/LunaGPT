@@ -2,9 +2,10 @@
 in the parts' own colours, from three sides, so the engineer and the checker can look at it.
 
 Reads `build.json` and the STL files beside it; writes look_1.png (front left), look_2.png (front right)
-and look_3.png (from above). Fast on purpose: these are working pictures, not the album.
+and look_3.png (from above): fast working pictures. Then show.png, the one picture meant for a person.
 """
 
+import contextlib
 import json
 import math
 import os
@@ -17,6 +18,9 @@ from mathutils import Vector
 MM = 0.001
 SIZE = (900, 700)
 DIRECTIONS = ((-0.7, -1.0, 0.5), (0.9, -0.6, 0.35), (0.05, -0.2, 1.0))
+SHOW_SIZE = (1400, 1400)
+SHOW_LENS = 110.0
+SHOW_DIRECTION = (-0.62, -1.0, 0.38)
 
 
 def surface(name: str, rgb: list[float], roughness: float = 0.5) -> Any:
@@ -47,7 +51,8 @@ def main() -> None:
     radius = max((high - low).length / 2, 0.01)
 
     bpy.ops.mesh.primitive_plane_add(size=max(radius * 40, 10), location=(centre.x, centre.y, low.z))
-    bpy.context.object.data.materials.append(surface("floor", [0.62, 0.62, 0.62], 0.9))
+    floor = bpy.context.object
+    floor.data.materials.append(surface("floor", [0.62, 0.62, 0.62], 0.9))
     bpy.ops.object.light_add(type="SUN", rotation=(math.radians(50), 0, math.radians(-35)))
     bpy.context.object.data.energy = 2.2
     bpy.ops.object.light_add(type="SUN", rotation=(math.radians(60), 0, math.radians(130)))
@@ -82,6 +87,22 @@ def main() -> None:
                 scene.render.engine = "CYCLES"
                 scene.cycles.samples = 24
                 bpy.ops.render.render(write_still=True)
+    # One more picture, for a person and not for a checker: the piece alone on nothing, to be laid on a
+    # white sheet, seen from far through a long lens so its upright edges stay upright.
+    floor.hide_render = True
+    scene.render.film_transparent = True
+    scene.render.image_settings.color_mode = "RGBA"
+    # The light stays as it was for the working pictures: brighter, and beige turns white on the sheet.
+    scene.render.resolution_x, scene.render.resolution_y = SHOW_SIZE
+    camera.data.lens = SHOW_LENS
+    half = math.atan(camera.data.sensor_width / 2 / camera.data.lens)
+    distance = radius / math.sin(half) * 1.05
+    camera.location = centre + Vector(SHOW_DIRECTION).normalized() * distance
+    camera.rotation_euler = (centre - camera.location).to_track_quat("-Z", "Y").to_euler()
+    camera.data.clip_end = distance * 10
+    scene.render.filepath = os.path.join(folder, "show.png")
+    with contextlib.suppress(RuntimeError):  # without it the sheet goes out with no colour picture
+        bpy.ops.render.render(write_still=True)
 
 
 main()

@@ -275,6 +275,7 @@ def positions(made: list[dict[str, Any]], sizes: list[list[float]]) -> tuple[lis
             found = {
                 "position": len(lines) + 1,
                 "material": part["material"],
+                "color": [round(float(c), 3) for c in part.get("color", (0.8, 0.8, 0.8))],
                 "bought": bool(part.get("bought", False)),
                 "size_mm": [round(v, 1) for v in true],
                 "quantity": 0,
@@ -360,8 +361,38 @@ def _seen_at(index: int, chosen: list[int], shapes: list[Any], boxes: list[Any],
     return None
 
 
+def _fills(shapes: list[Any], colors: list[Any], frame: tuple[Any, Any, Any], x0: float, y0: float) -> list[Any]:
+    """The faces that look at the viewer, as flat outlines in their part's colour, the far ones first:
+    painted in this order under the line work they make a view a person reads at a glance, where bare
+    lines make them guess which board is which."""
+    right, up, eye = frame
+    found = []
+    for shape, color in zip(shapes, colors, strict=True):
+        for face in shape.Faces:
+            try:
+                u0, u1, v0, v1 = face.ParameterRange
+                if face.normalAt((u0 + u1) / 2, (v0 + v1) / 2).dot(eye) < 0.05:
+                    continue
+                rim = face.OuterWire
+                inner = [wire for wire in face.Wires if not wire.isSame(rim)]
+                loops = [wire.discretize(Deflection=CURVE_STEP_MM) for wire in (rim, *inner)]
+            except Exception:  # noqa: S112 - a face that cannot be outlined is left unpainted
+                continue
+            outer, holes = loops[0], [loop for loop in loops[1:] if len(loop) > 2]
+            if len(outer) < 3:
+                continue
+            flat = [[[round(p.dot(right) - x0, 1), round(p.dot(up) - y0, 1)] for p in loop] for loop in (outer, *holes)]
+            depth = max(p.dot(eye) for p in outer)
+            found.append((depth, {"color": [round(c, 3) for c in color], "outer": flat[0], "holes": flat[1:]}))
+    return [fill for _, fill in sorted(found, key=lambda pair: pair[0])]
+
+
 def _drawn(
-    shapes: list[Any], frame: tuple[Any, Any, Any], asked: dict[str, Any], overall: bool = True
+    shapes: list[Any],
+    frame: tuple[Any, Any, Any],
+    asked: dict[str, Any],
+    overall: bool = True,
+    colors: list[Any] | None = None,
 ) -> tuple[dict[str, Any], Any] | None:
     """Some shapes seen in a frame, with the sizes and notes asked for them brought onto the sheet.
     Also returns how a point of the model lands on this view."""
@@ -370,6 +401,7 @@ def _drawn(
     if drawn is None:
         return None
     x0, y0 = drawn.pop("origin")
+    drawn["fills"] = _fills(shapes, colors, frame, x0, y0) if colors is not None else []
 
     def flat(point: Any) -> list[float]:
         vector = App.Vector(*point)
@@ -537,7 +569,7 @@ def build(drafting: Drafting, made: list[dict[str, Any]], true_sizes: list[list[
                 raise ValueError(f"view {view['title'] or view['look']!r}: nothing is left to show")
             whole = whole or len(chosen) == len(made)
             frame = _frame(view["look"])
-            found = _drawn([shapes[i] for i in chosen], frame, view)
+            found = _drawn([shapes[i] for i in chosen], frame, view, colors=[made[i]["color"] for i in chosen])
             if found is None:
                 continue
             drawn, flat = found

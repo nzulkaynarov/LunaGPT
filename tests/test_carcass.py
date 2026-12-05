@@ -68,7 +68,7 @@ def test_what_goes_against_a_norm_is_said_with_the_norm() -> None:
     narrow = CABINET.model_copy(update={"width": 600})
     assert carcass.advice(narrow) == []  # nothing to say about a low cabinet with a short shelf of dishes
     fix = carcass.advice(SHELVING)[-1]
-    assert "прикрепите её к стене" in fix.text and "нормы на это нет" in fix.text and fix.source == "практика"
+    assert "прикрепите её к стене" in fix.text and "Это совет, а не норма" in fix.text and fix.source == "практика"
 
 
 def test_the_script_is_the_boards_and_the_sheets_a_maker_needs() -> None:
