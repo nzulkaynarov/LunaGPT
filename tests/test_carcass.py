@@ -1,0 +1,91 @@
+"""A box of boards from the sizes a person gave: the same numbers always give the same piece."""
+
+import pytest
+from pydantic import ValidationError
+
+from lunagpt.cad import carcass
+from lunagpt.cad.carcass import Carcass
+
+SHELVING = Carcass(title="Стеллаж", width=900, height=1800, depth=300, partitions=1, shelves=4, holds="books")
+CABINET = Carcass(title="Тумба", width=800, height=850, depth=500, shelves=1, doors=2, plinth=100, holds="dishes")
+
+
+def by_name(spec: Carcass) -> dict[str, carcass.Board]:
+    return {board.name: board for board in carcass.boards(spec)}
+
+
+def test_the_boards_fill_the_sizes_asked_exactly() -> None:
+    boards = by_name(SHELVING)
+    assert boards["Боковина левая"].size == (16, 296, 1800) and boards["Боковина правая"].at == (884, 0, 0)
+    assert boards["Дно"].size == boards["Крышка"].size == (868, 296, 16)
+    assert boards["Крышка"].at == (16, 0, 1784)
+    clear = carcass.section_width(SHELVING)
+    assert clear == 426 and 2 * 16 + 2 * clear + 16 == 900  # sides, two sections and the partition
+    assert boards["Перегородка 1"].size == (16, 296, 1768) and boards["Перегородка 1"].at == (442, 0, 16)
+    gap = carcass.shelf_gap(SHELVING)
+    assert 2 * 16 + 5 * gap + 4 * 16 == 1800  # top, bottom, five gaps and four shelves
+    shelves = [board for name, board in boards.items() if name.startswith("Полка")]
+    assert len(shelves) == 8 and all(board.size == (426, 296, 16) for board in shelves)
+    assert boards["Задняя стенка"].size == (896, 4, 1796) and boards["Задняя стенка"].at[1] == 296  # depth 300 in all
+
+
+def test_doors_and_a_plinth_change_only_what_they_must() -> None:
+    boards = by_name(CABINET)
+    assert boards["Дно"].at == (16, 0, 100) and boards["Боковина левая"].size == (16, 496, 850)  # sides to the floor
+    assert boards["Цоколь"].size == (768, 16, 100) and boards["Цоколь"].at == (16, 50, 0)
+    assert boards["Полка 1"].size == (768, 476, 16) and boards["Полка 1"].at[1] == 20  # short of the doors
+    left, right = boards["Дверь 1"], boards["Дверь 2"]
+    assert left.size == (397, 16, 746) and left.at == (2, -16, 102)
+    assert right.at[0] - (left.at[0] + left.size[0]) == 2 and right.at[0] + right.size[0] == 798  # 2 mm gaps
+    assert left.kind == "door" and boards["Задняя стенка"].material == "ХДФ 4 мм"
+
+
+def test_sizes_that_cannot_be_built_are_refused_with_the_reason() -> None:
+    with pytest.raises(ValueError, match="too small"):
+        carcass.boards(Carcass(title="Тесно", width=300, height=400, depth=200, partitions=3))
+    with pytest.raises(ValidationError):
+        Carcass(title="Огромный", width=9000, height=1800, depth=300)
+
+
+def test_a_shelf_that_would_sag_is_named_with_its_limit_and_what_to_do() -> None:
+    assert carcass.shelf_limit(SHELVING) == 560 and carcass.shelf_limit(CABINET) == 700  # books and dishes on 16 mm
+    assert carcass.shelf_limit(SHELVING.model_copy(update={"board": 18.0})) == 630
+    assert carcass.shelf_limit(SHELVING.model_copy(update={"board": 30.0})) is None  # no modulus given: no claim
+    assert [a.kind for a in carcass.advice(SHELVING)] == ["practice"]  # 426 mm of books holds; it is tall
+    wide = SHELVING.model_copy(update={"partitions": 0})
+    sag = carcass.advice(wide)[0]
+    assert sag.kind == "calculation" and "868 мм" in sag.text and "около 560 мм" in sag.text
+    assert "Добавьте перегородку" in sag.text and "ГОСТ 16371-2014" in sag.source
+
+
+def test_what_goes_against_a_norm_is_said_with_the_norm() -> None:
+    cramped = SHELVING.model_copy(update={"shelves": 12, "height": 1900})
+    norm = next(a for a in carcass.advice(cramped) if a.kind == "norm")
+    assert "Для книг норма — от 180 до 390 мм" in norm.text and norm.source == "ГОСТ 13025.1-85, п. 5"
+    deep = SHELVING.model_copy(update={"depth": 600})
+    assert any("от 140 до 440 мм" in a.text for a in carcass.advice(deep))
+    assert [a.kind for a in carcass.advice(CABINET)] == ["calculation"]  # 768 mm of dishes is over the 700 limit
+    narrow = CABINET.model_copy(update={"width": 600})
+    assert carcass.advice(narrow) == []  # nothing to say about a low cabinet with a short shelf of dishes
+    fix = carcass.advice(SHELVING)[-1]
+    assert "прикрепите её к стене" in fix.text and "нормы на это нет" in fix.text and fix.source == "практика"
+
+
+def test_the_script_is_the_boards_and_the_sheets_a_maker_needs() -> None:
+    text = carcass.script(CABINET)
+    assert carcass.script(CABINET) == text  # the same numbers, the same piece
+    assert text.count("show(Part.makeBox(") == len(carcass.boards(CABINET)) == 9
+    assert "show(Part.makeBox(397, 16, 746, App.Vector(2, -16, 102)), 'Дверь 1'" in text
+    for line in (
+        "sheet('Общий вид')", "view('front', title='Вид спереди')", "dim((0, 0, 0), (800, 0, 0))",
+        "dim((0, 0, 0), (0, 0, 850), side='left')", "dim((0, -16, 0), (0, 500, 0))",
+        "view('front', hide=['Дверь'], title='Вид спереди. Двери не показаны')",
+        "dim((800, 0, 0), (800, 0, 100), side='right')", "item('Петля накладная', 4, 'число уточнить')",
+        "item('Конфирмат 7×50', 12, 'оценка')", "item('Полкодержатель', 4)", "item('Ручка', 2)",
+        "require('Кромки деталей из плиты облицевать кромкой.')",
+        "require('Предельные отклонения габаритных размеров ±4 мм.')",
+    ):  # fmt: skip
+        assert line in text, line
+    open_shelving = carcass.script(SHELVING)
+    assert "hide=" not in open_shelving and "Петля" not in open_shelving and "sheet('Внутри')" not in open_shelving
+    assert open_shelving.count("side='above'") == 2 and open_shelving.count("side='right'") == 4

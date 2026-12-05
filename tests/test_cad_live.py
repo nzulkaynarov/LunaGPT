@@ -18,7 +18,8 @@ import pytest
 from ezdxf.filemanagement import readfile
 from pypdf import PdfReader
 
-from lunagpt.cad import jobs, store
+from lunagpt.cad import carcass, jobs, store
+from lunagpt.cad.carcass import Carcass
 from lunagpt.cad.jobs import BuildJob, BuildResult, Requirements, RunJob, RunResult
 
 RUNTIME = Path(os.environ.get("CAD_RUNTIME_DIR", "/data/luna-cad/runtime"))
@@ -190,6 +191,9 @@ item("Петля накладная", 2, "с доводчиком")
 require("Кромки облицевать кромкой.")
 """,
 }
+RUNS["from_sizes"] = carcass.script(
+    Carcass(title="Тумба", width=800, height=850, depth=500, shelves=1, doors=2, plinth=100, holds="dishes")
+)
 # A cabinet whose door hides what is inside: two sides named apart, two shelves, one of them drilled.
 RUNS = {
     case: script.replace(
@@ -358,3 +362,16 @@ def test_a_drilled_plate_is_drawn_flat_with_its_hole_placed_from_two_edges(
     inside = drawing["sheets"][1]["views"][0]
     assert inside["title"] == "Вид спереди. Дверь не показана" and not inside["whole"]
     assert {mark["position"] for mark in inside["marks"]} >= {1, 2, 3}
+
+
+def test_a_piece_built_from_sizes_comes_out_whole_with_every_part_findable(
+    runs: dict[str, tuple[RunResult, Path]],
+) -> None:
+    result, _ = runs["from_sizes"]
+    assert result.ok and result.intersections == [] and all(part.valid for part in result.parts)
+    assert result.overall_mm == {"x": 800.0, "y": 516.0, "z": 850.0}  # 500 of body and back, 16 of doors
+    paper = result.paper
+    assert paper.error == "" and paper.not_shown == [] and paper.drawn == []  # plain boards: sizes are enough
+    assert [sheet["title"] for sheet in paper.sheets] == ["Общий вид", "Внутри", "лист 1"]
+    lines = {line["name"]: line["quantity"] for line in _drawing(runs, "from_sizes")["specification"]}
+    assert lines == {"Боковина": 2, "Дно / Крышка": 2, "Цоколь": 1, "Полка": 1, "Задняя стенка": 1, "Дверь": 2}
