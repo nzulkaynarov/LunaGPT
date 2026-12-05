@@ -42,7 +42,7 @@ CAREFUL = "Размеры в миллиметрах. Перед распилом
 @dataclass(frozen=True)
 class Info:
     title: str
-    size: str = ""  # «1200 × 2000 × 416 мм»
+    facts: list[str] = field(default_factory=list)  # what the piece is, in a few short lines
     author: str = ""
     date: str = ""
     notes: list[str] = field(default_factory=list)  # what to watch out for, in plain words
@@ -98,8 +98,14 @@ def _view(c: Canvas, view: dict[str, Any], x0: float, y0: float, k: float) -> No
             path.lineTo(x0 + px * k, y0 + py * k)
         c.drawPath(path, stroke=1, fill=0)
     width, height = view["size"][0] * k, view["size"][1] * k
+    runs: dict[tuple[str, int], list[dict[str, Any]]] = {}
     for dim in view["dims"]:
-        _size(c, dim, x0, y0, k, width, height)
+        runs.setdefault((dim["side"], int(dim["row"])), []).append(dim)
+    for (side, _row_index), run in runs.items():
+        axis = 1 if side in ("left", "right") else 0
+        run.sort(key=lambda d: min(d["a"][axis], d["b"][axis]))
+        for turn, dim in enumerate(run):
+            _size(c, dim, x0, y0, k, width, height, turn)
     if view.get("title"):
         _text(c, view["title"], x0 + width / 2, y0 + height + _pad_above(view) - 4.0, H_BODY, SOFT, anchor="middle")
 
@@ -109,7 +115,9 @@ def _pad_above(view: dict[str, Any]) -> float:
     return (eskd.DIM_FIRST + eskd.DIM_STEP * (rows - 1) + 5.0 if rows else 2.0) + (8.0 if view.get("title") else 0.0)
 
 
-def _size(c: Canvas, dim: dict[str, Any], x0: float, y0: float, k: float, width: float, height: float) -> None:
+def _size(
+    c: Canvas, dim: dict[str, Any], x0: float, y0: float, k: float, width: float, height: float, turn: int = 0
+) -> None:
     """A size the way a builder's drawing shows it: a thin line with a short stroke at each end and
     the number over its middle, upright sizes read from the right."""
     off = eskd.DIM_FIRST + eskd.DIM_STEP * dim["row"]
@@ -143,26 +151,50 @@ def _size(c: Canvas, dim: dict[str, Any], x0: float, y0: float, k: float, width:
     label = eskd.number(dim["value"])
     upright = side in ("left", "right")
     mx, my = (sx + ex) / 2, (sy + ey) / 2
-    if upright:
+    tight = _width(label, H_BODY) > abs((ey - sy) if upright else (ex - sx)) - 1.5
+    if upright and tight:  # no room along the line: the number lies flat beside it, away from the piece
+        away = 1.5 if side == "right" else -1.5
+        _text(c, label, mx + away, my - H_BODY / 2, H_BODY, SIZE_INK, anchor="start" if side == "right" else "end")
+    elif upright:
         _text(c, label, mx - 0.9, my, H_BODY, SIZE_INK, anchor="middle", angle=90)
+    else:  # numbers in a tight run stand at two levels in turn
+        lift = 0.9 + ((H_BODY + 0.9) * (turn % 2) if tight else 0.0)
+        _text(c, label, mx, my + lift, H_BODY, SIZE_INK, anchor="middle")
+
+
+def _photo(c: Canvas, picture: Path, x: float, y: float, w: float, h: float) -> None:
+    """A picture filling its frame, cut evenly from the sides it has too much of, corners rounded."""
+    image = Image.open(picture).convert("RGB")
+    wanted = w / h
+    if image.width / image.height > wanted:
+        keep = int(image.height * wanted)
+        left = (image.width - keep) // 2
+        image = image.crop((left, 0, left + keep, image.height))
     else:
-        _text(c, label, mx, my + 0.9, H_BODY, SIZE_INK, anchor="middle")
-
-
-def _picture(c: Canvas, picture: Path, x: float, y: float, w: float, h: float) -> None:
-    """The colour picture, cut down to the piece itself so it fills its place on the sheet."""
-    image = Image.open(picture).convert("RGBA")
-    box = image.getchannel("A").getbbox()  # the piece stands on nothing: what is not empty is the piece
-    if box is not None:
-        image = image.crop(box)
-    scale = min(w / image.width, h / image.height)
-    draw_w, draw_h = image.width * scale, image.height * scale
-    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as handle:
-        image.save(handle.name)
+        keep = int(image.width / wanted)
+        top = int((image.height - keep) * 0.62)  # the floor matters more than the wall above the piece
+        image = image.crop((0, top, image.width, top + keep))
+    with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as handle:
+        image.save(handle.name, quality=88)
     try:
-        c.drawImage(ImageReader(handle.name), x + (w - draw_w) / 2, y + (h - draw_h) / 2, draw_w, draw_h, mask="auto")
+        c.saveState()
+        clip = c.beginPath()
+        clip.roundRect(x, y, w, h, 2.5)
+        c.clipPath(clip, stroke=0, fill=0)
+        c.drawImage(ImageReader(handle.name), x, y, w, h)
+        c.restoreState()
     finally:
         os.unlink(handle.name)
+
+
+LETTERS = "АБВГДЕЖИКЛМНПРСТУФХЦЧШЭЮЯ"
+
+
+def letters(drawing: dict[str, Any]) -> dict[int, str]:
+    """A letter for every part that is made, in the order of the list: the same letter marks the part
+    on the view and in the table, so nobody has to match numbers against a specification."""
+    made = [line["position"] for line in drawing["specification"] if not line.get("bought")]
+    return {position: LETTERS[index] for index, position in enumerate(made) if index < len(LETTERS)}
 
 
 def materials(drawing: dict[str, Any]) -> list[dict[str, Any]]:
@@ -244,74 +276,263 @@ def _page(c: Canvas) -> None:
     c.rect(EDGE, EDGE, PAGE_W - 2 * EDGE, PAGE_H - 2 * EDGE)
 
 
-def overview(c: Canvas, drawing: dict[str, Any], info: Info, picture: Path | None, sheet: int, of: int) -> str:
-    """The first sheet: the finished piece in colour, its views with the overall sizes, what it is made
-    of, what to buy and what to watch out for. Returns the scale the views were drawn at."""
-    _page(c)
-    left, right, top = EDGE + 6.0, PAGE_W - EDGE - 6.0, PAGE_H - EDGE - 6.0
-    floor = EDGE + STRIP + 5.0
-    column = 118.0  # the picture's column; the views take the rest
-    _text(c, info.title, left, top - H_TITLE, H_TITLE, INK, bold=True)
-    if info.size:
-        _text(c, info.size, left, top - H_TITLE - 6.0, H_HEAD, SOFT)
-    lower = floor + 44.0  # where the picture and the views end and the lists begin
-    if picture is not None and picture.is_file():
-        _picture(c, picture, left, lower + 2.0, column, top - H_TITLE - 12.0 - lower)
-    views = [dict(view, marks=[], labels=[]) for view in drawing["sheets"][0]["views"]]
-    for view in views:
-        eskd.order_rows(view["dims"])
-    room_x, room_w, room_h = left + column + 8.0, right - left - column - 8.0, top - lower - 2.0
-    k, places = eskd.layout(views, room_w, room_h, all(view.get("whole", True) for view in views))
-    for view, (x, y) in zip(views, places, strict=True):
-        _view(c, view, room_x + x, lower + 2.0 + y, k)
-    # The lists along the bottom: materials under the picture, shopping and warnings under the views.
-    y = _heading(c, "Материалы", left, lower - 5.0, column)
+def _lines(c: Canvas, lines: list[str], x: float, y: float, width: float, floor: float, hang: float = 0.0) -> float:
+    """Short lines of text, each wrapped to its column; stops at the floor rather than running over."""
+    for line in lines:
+        for index, wrapped in enumerate(_wrap(line, H_BODY, width - hang)):
+            if y < floor:
+                return y
+            _text(c, wrapped, x + (hang if index else 0.0), y, H_BODY, INK)
+            y -= LINE_STEP
+    return y
+
+
+def _swatches(c: Canvas, drawing: dict[str, Any], x: float, y: float, width: float) -> None:
     for material in materials(drawing)[:5]:
         c.setFillColorRGB(*[float(v) for v in material["color"]])
         c.setStrokeColorRGB(*RULE)
-        c.roundRect(left, y - 1.2, 6.0, 4.4, 0.8, stroke=1, fill=1)
-        _text(c, material["name"], left + 8.5, y, H_BODY, INK, bold=True)
+        c.roundRect(x, y - 1.2, 6.0, 4.4, 0.8, stroke=1, fill=1)
+        _text(c, material["name"], x + 8.5, y, H_BODY, INK, bold=True)
         used = ", ".join(dict.fromkeys(material["parts"]))
-        room = column - 8.5 - _width(material["name"], H_BODY, bold=True) - 3.0
-        while used and _width(f"— {used}", H_BODY) > room:
+        taken = _width(material["name"], H_BODY, bold=True)
+        while used and _width(f"— {used}", H_BODY) > width - 8.5 - taken - 3.0:
             used = used.rsplit(",", 1)[0] + "…" if "," in used else ""
         if used:
-            _text(c, f"— {used}", left + 8.5 + _width(material["name"], H_BODY, bold=True) + 2.0, y, H_BODY, SOFT)
+            _text(c, f"— {used}", x + 8.5 + taken + 2.0, y, H_BODY, SOFT)
         y -= LINE_STEP + 1.4
-    buy_w = (room_w - 8.0) * 0.42
-    y = _heading(c, "Что купить", room_x, lower - 5.0, buy_w)
-    for line in shopping(drawing):
-        for index, wrapped in enumerate(_wrap(line, H_BODY, buy_w - 3.0)):
-            if y < floor + 1.0:
-                break
-            _text(c, wrapped, room_x + (3.0 if index else 0.0), y, H_BODY, INK)
+
+
+def _warnings(c: Canvas, notes: list[str], x: float, y: float, width: float, floor: float) -> None:
+    for note in notes:
+        lines = _wrap(note, H_BODY, width - 5.0)
+        if y - LINE_STEP * (len(lines) - 1) < floor:
+            break  # a warning is printed whole or not at all, never cut short
+        c.setFillColorRGB(*WARN)
+        c.circle(x + 1.2, y + 1.1, 1.2, stroke=0, fill=1)
+        for wrapped in lines:
+            _text(c, wrapped, x + 4.2, y, H_BODY, INK)
             y -= LINE_STEP
+        y -= 1.2
+
+
+def _top(c: Canvas, title: str, under: str) -> tuple[float, float, float, float]:
+    """The frame, the sheet's title and what stands under it. Returns the working area's left, right,
+    top and floor."""
+    _page(c)
+    left, right, top = EDGE + 6.0, PAGE_W - EDGE - 6.0, PAGE_H - EDGE - 6.0
+    _text(c, title, left, top - H_TITLE, H_TITLE, INK, bold=True)
+    if under:
+        _text(c, under, left, top - H_TITLE - 6.0, H_HEAD, SOFT)
+    return left, right, top - H_TITLE - 11.0, EDGE + STRIP + 7.0
+
+
+def look(c: Canvas, drawing: dict[str, Any], info: Info, pictures: list[Path], sheet: int, of: int) -> None:
+    """The first sheet: what the piece looks like, as it stands and as it is used; what it is, in a few
+    lines; what it is made of."""
+    left, right, top, floor = _top(c, info.title, "Как это выглядит")
+    lower = floor + 34.0
+    shown = [picture for picture in pictures if picture.is_file()][:2]
+    gap = 8.0
+    for index, picture in enumerate(shown):
+        width = (right - left - gap * (len(shown) - 1)) / len(shown)
+        _photo(c, picture, left + index * (width + gap), lower + 3.0, width, top - lower - 3.0)
+    third = (right - left - 16.0) / 3
+    y = _heading(c, "Что это", left, lower - 5.0, third)
+    _lines(c, info.facts, left, y, third, floor)
+    x = left + third + 8.0
+    y = _heading(c, "Материалы", x, lower - 5.0, third * 2 + 8.0)
+    _swatches(c, drawing, x, y, third * 2 + 8.0)
+    _text(c, "Картинки — визуализация модели, а не фотография.", left, floor - 4.6, H_NOTE, SOFT)
+    _strip(c, info, sheet, of, "")
+    c.showPage()
+
+
+def _row(views: list[dict[str, Any]], room_w: float, room_h: float) -> tuple[float, list[tuple[float, float]]]:
+    """Views side by side on one base line, at the largest standard scale they fit at together."""
+    largest = max(max(view["size"]) for view in views)
+    for k in [*(eskd.ENLARGE if largest < eskd.SMALL_MM else ()), *(1 / n for n in eskd.REDUCE)]:
+        pads = [eskd._pads(view, k) for view in views]
+        widths = [p["left"] + view["size"][0] * k + p["right"] for view, p in zip(views, pads, strict=True)]
+        below = max(p["below"] for p in pads)
+        tall = max(view["size"][1] * k + p["above"] for view, p in zip(views, pads, strict=True))
+        spare = room_w - sum(widths)
+        if spare < 6.0 * (len(views) - 1) or below + tall > room_h:
+            continue
+        gap = min(22.0, spare / (len(views) + 1))
+        x, places = (spare - gap * (len(views) - 1)) / 2, []
+        for width, p in zip(widths, pads, strict=True):
+            places.append((x + p["left"], (room_h - below - tall) / 2 + below))
+            x += width + gap
+        return k, places
+    raise ValueError("the views do not fit a sheet even at 1:100")
+
+
+def _badges(c: Canvas, view: dict[str, Any], x0: float, y0: float, k: float, names: dict[int, str]) -> None:
+    """A letter in a circle on a leader to every part the view marks."""
+    width, height = view["size"][0] * k, view["size"][1] * k
+    rows, sides = eskd._rows(view), eskd._marks(view, k)
+    pad = {side: (eskd.DIM_FIRST + eskd.DIM_STEP * (count - 1) + 5.0 if count else 2.0) for side, count in rows.items()}
+    groups: list[tuple[list[dict[str, Any]], list[tuple[float, float]]]] = []
+    for side, x in (("left", x0 - pad["left"] - 5.0), ("right", x0 + width + pad["right"] + 5.0)):
+        marks = sorted(sides[side], key=lambda m: m["at"][1])
+        top = y0 + height / 2 + eskd.MARK_PITCH * (len(marks) - 1) / 2
+        groups.append((marks, [(x, top - eskd.MARK_PITCH * i) for i in range(len(marks))][::-1]))
+    marks = sorted(sides["top"], key=lambda m: m["at"][0])
+    start = x0 + width / 2 - eskd.MARK_ROW * (len(marks) - 1) / 2
+    groups.append((marks, [(start + eskd.MARK_ROW * i, y0 + height + pad["above"] + 5.0) for i in range(len(marks))]))
+    for marks, spots in groups:
+        if not marks:
+            continue
+        dots = [(x0 + m["at"][0] * k, y0 + m["at"][1] * k) for m in marks]
+        order = eskd._uncross(list(zip(dots, spots, strict=True)))
+        for index, mark in enumerate(marks):
+            (dx, dy), (sx, sy) = dots[index], spots[order[index]]
+            c.setStrokeColorRGB(*SOFT)
+            c.setLineWidth(FINE)
+            c.line(dx, dy, sx, sy)
+            c.setFillColorRGB(*INK)
+            c.circle(dx, dy, 0.45, stroke=0, fill=1)
+            c.setFillColorRGB(1, 1, 1)
+            c.setStrokeColorRGB(*INK)
+            c.setLineWidth(OUTLINE)
+            c.circle(sx, sy, 2.5, stroke=1, fill=1)
+            _text(c, names[mark["position"]], sx, sy - H_BODY / 2, H_BODY, INK, anchor="middle", bold=True)
+
+
+def sizes(c: Canvas, drawing: dict[str, Any], info: Info, sheet: int, of: int) -> str:
+    """The second sheet: the piece from outside with its overall sizes, and inside with the sizes that
+    place every board, each board lettered; the letters, what to buy and what to watch out for below."""
+    left, right, top, floor = _top(c, info.title, "Размеры и что внутри")
+    names = letters(drawing)
+    views = [dict(view, labels=[]) for s in drawing["sheets"] if "detail_of" not in s for view in s["views"]][:4]
+    lettered: set[int] = set()
+    for view in sorted(views, key=lambda v: bool(v.get("whole", True))):  # a view of the inside letters first
+        view["marks"] = [m for m in view["marks"] if m["position"] in names and m["position"] not in lettered]
+        lettered |= {m["position"] for m in view["marks"]}
+        eskd.order_rows(view["dims"])
+    third = (right - left - 16.0) / 3
+    made = [line for line in drawing["specification"] if line["position"] in names]
+    listed = [f"{line['name']} — {line['quantity']} шт." for line in made[:MAX_LISTED]]
+    buy = [wrapped for line in shopping(drawing) for wrapped in _wrap(line, H_BODY, third - 3.0)]
+    warn = sum(len(_wrap(note, H_BODY, third - 5.0)) + 0.3 for note in info.notes)
+    # The lists take what they need, warnings included; the views get the rest.
+    lower = floor + 9.0 + LINE_STEP * max(len(listed) + (len(made) > MAX_LISTED), len(buy), warn)
+    k, places = _row(views, right - left, top - lower)
+    for view, (x, y) in zip(views, places, strict=True):
+        _view(c, view, left + x, lower + y, k)
+        _badges(c, view, left + x, lower + y, k, names)
+    y = _heading(c, "Детали", left, lower - 5.0, third)
+    for line, text in zip(made, listed, strict=False):
+        _text(c, names[line["position"]], left + 1.6, y, H_BODY, INK, anchor="middle", bold=True)
+        _text(c, text, left + 6.0, y, H_BODY, INK)
+        y -= LINE_STEP
+    if len(made) > MAX_LISTED:
+        _text(c, "Остальные — на листе «Детали».", left, y, H_BODY, SOFT)
+    x = left + third + 8.0
+    y = _heading(c, "Что купить", x, lower - 5.0, third)
+    _lines(c, shopping(drawing), x, y, third, floor, hang=3.0)
     if info.notes:
-        x, note_w = room_x + buy_w + 8.0, room_w - buy_w - 8.0
-        y = _heading(c, "Обратите внимание", x, lower - 5.0, note_w)
-        for note in info.notes:
-            lines = _wrap(note, H_BODY, note_w - 5.0)
-            if y - LINE_STEP * (len(lines) - 1) < floor + 1.0:
-                break  # a warning is printed whole or not at all, never cut short
-            c.setFillColorRGB(*WARN)
-            c.circle(x + 1.2, y + 1.1, 1.2, stroke=0, fill=1)
-            for wrapped in lines:
-                _text(c, wrapped, x + 4.2, y, H_BODY, INK)
-                y -= LINE_STEP
-            y -= 1.2
-    _text(c, CAREFUL, left, floor - 2.4, H_NOTE, SOFT)
+        x = left + 2 * (third + 8.0)
+        y = _heading(c, "Обратите внимание", x, lower - 5.0, third)
+        _warnings(c, info.notes, x, y, third, floor)
+    _text(c, CAREFUL, left, floor - 4.6, H_NOTE, SOFT)
     scale = eskd.scale_text(k)
     _strip(c, info, sheet, of, scale)
     c.showPage()
     return scale
 
 
-def album(path: Path, drawing: dict[str, Any], info: Info, picture: Path | None = None) -> list[dict[str, str]]:
-    """Write the passport. For now it is the first sheet alone."""
+MAX_LISTED = 8
+TABLE = (
+    ("", 10.0),
+    ("Деталь", 78.0),
+    ("Длина", 24.0),
+    ("Ширина", 24.0),
+    ("Толщина", 24.0),
+    ("Материал", 80.0),
+    ("Штук", 18.0),
+)
+TABLE_ROW = 7.2
+TABLE_ROWS = 17
+
+
+def parts(
+    c: Canvas, drawing: dict[str, Any], info: Info, rows: list[dict[str, Any]], sheet: int, of: int, last: bool
+) -> None:
+    """The cut list: every board that is made, with its letter, sizes and material. The sheet to take
+    to whoever saws."""
+    left, right, top, floor = _top(c, info.title, "Детали для распила")
+    names = letters(drawing)
+    x = left
+    for caption, width in TABLE:
+        _text(
+            c,
+            caption,
+            x + (width / 2 if width < 30 else 2.0),
+            top - 4.0,
+            H_BODY,
+            SOFT,
+            anchor="middle" if width < 30 else "start",
+        )
+        x += width
+    c.setStrokeColorRGB(*INK)
+    c.setLineWidth(OUTLINE)
+    c.line(left, top - 6.0, x, top - 6.0)
+    y = top - 6.0
+    for line in rows:
+        y -= TABLE_ROW
+        long, mid, short = line["size_mm"]
+        disc = line.get("outline") == "disc"
+        cells = [
+            names.get(line["position"], ""), line["name"], eskd.number(long), "Ø" if disc else eskd.number(mid),
+            eskd.number(short), line["material"], str(line["quantity"]),
+        ]  # fmt: skip
+        at = left
+        for index, ((_, width), cell) in enumerate(zip(TABLE, cells, strict=True)):
+            centred = width < 30
+            while cell and _width(cell, H_BODY) > width - 3.0:
+                cell = cell[:-2] + "…"
+            _text(
+                c,
+                cell,
+                at + (width / 2 if centred else 2.0),
+                y + 2.3,
+                H_BODY,
+                INK,
+                anchor="middle" if centred else "start",
+                bold=index == 0,
+            )
+            at += width
+        c.setStrokeColorRGB(*RULE)
+        c.setLineWidth(FINE)
+        c.line(left, y, x, y)
+    if last and y - 16.0 > floor + LINE_STEP:
+        y = _heading(c, "Что купить", left, y - 12.0, x - left)
+        _lines(c, shopping(drawing), left, y, x - left, floor)
+    note = "Размеры в миллиметрах, готовые, без припуска. Покажите этот лист тому, кто пилит."
+    _text(c, note, left, floor - 4.6, H_NOTE, SOFT)
+    _strip(c, info, sheet, of, "")
+    c.showPage()
+
+
+def album(path: Path, drawing: dict[str, Any], info: Info, pictures: list[Path] | None = None) -> list[dict[str, str]]:
+    """Write the passport: how it looks, its sizes and what is inside, the cut list."""
     _fonts()
     c = Canvas(str(path), pagesize=(PAGE_W * mm, PAGE_H * mm))
     c.setTitle(info.title)
     c.setAuthor(info.author or "Luna")
-    scale = overview(c, drawing, info, picture, 1, 1)
+    made = [line for line in drawing["specification"] if not line.get("bought")]
+    tables = [made[start : start + TABLE_ROWS] for start in range(0, len(made), TABLE_ROWS)] or [[]]
+    shown = [picture for picture in pictures or [] if picture.is_file()]
+    total = (1 if shown else 0) + 1 + len(tables)
+    pages = []
+    if shown:
+        look(c, drawing, info, shown, 1, total)
+        pages.append({"document": "Паспорт", "title": "Как это выглядит", "scale": ""})
+    scale = sizes(c, drawing, info, len(pages) + 1, total)
+    pages.append({"document": "Паспорт", "title": "Размеры и что внутри", "scale": scale})
+    for index, rows in enumerate(tables):
+        parts(c, drawing, info, rows, len(pages) + 1, total, index == len(tables) - 1)
+        pages.append({"document": "Паспорт", "title": "Детали для распила", "scale": ""})
     c.save()
-    return [{"document": "Паспорт", "title": "Общий вид", "scale": scale}]
+    return pages

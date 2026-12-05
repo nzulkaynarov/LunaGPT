@@ -369,9 +369,21 @@ def test_a_piece_built_from_sizes_comes_out_whole_with_every_part_findable(
 ) -> None:
     result, _ = runs["from_sizes"]
     assert result.ok and result.intersections == [] and all(part.valid for part in result.parts)
-    assert result.overall_mm == {"x": 800.0, "y": 516.0, "z": 850.0}  # 500 of body and back, 16 of doors
+    assert result.overall_mm == {"x": 800.0, "y": 542.0, "z": 850.0}  # body and back 500, doors 16, handles 26
     paper = result.paper
     assert paper.error == "" and paper.not_shown == [] and paper.drawn == []  # plain boards: sizes are enough
     assert [sheet["title"] for sheet in paper.sheets] == ["Общий вид", "Внутри", "лист 1"]
     lines = {line["name"]: line["quantity"] for line in _drawing(runs, "from_sizes")["specification"]}
-    assert lines == {"Боковина": 2, "Дно / Крышка": 2, "Цоколь": 1, "Полка": 1, "Задняя стенка": 1, "Дверь": 2}
+    assert lines == {
+        "Боковина": 2, "Дно / Крышка": 2, "Цоколь": 1, "Полка": 1, "Задняя стенка": 1, "Дверь": 2, "Ручка": 2,
+    }  # fmt: skip
+    drawing = _drawing(runs, "from_sizes")
+    assert [line["bought"] for line in drawing["specification"]] == [False] * 6 + [True]
+    front = drawing["sheets"][0]["views"][0]
+    assert front["fills"] and {tuple(fill["color"]) for fill in front["fills"]} >= {(0.82, 0.71, 0.55)}
+    # The pictures for a person: the piece in a room, closed and with its doors swung open.
+    folder = runs["from_sizes"][1] / result.folder
+    assert not (folder / "show_error.txt").exists(), (folder / "show_error.txt").read_text()
+    for name in ("show.png", "show_open.png"):
+        assert (folder / name).read_bytes().startswith(b"\x89PNG"), name
+    assert (folder / "show.png").read_bytes() != (folder / "show_open.png").read_bytes()

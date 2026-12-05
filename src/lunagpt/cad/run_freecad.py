@@ -194,13 +194,15 @@ def main() -> None:
         scope = {
             "App": App, "FreeCAD": App, "Part": Part, "math": math, "doc": doc, "show": show,
             "sheet": drafting.sheet, "view": drafting.view, "dim": drafting.dim, "label": drafting.label,
-            "detail": drafting.detail, "item": drafting.item, "require": drafting.require, "__name__": "model",
+            "detail": drafting.detail, "item": drafting.item, "require": drafting.require, "pose": drafting.pose,
+            "__name__": "model",
         }  # fmt: skip
         exec(compile(source, "model.py", "exec"), scope)  # noqa: S102 - the model is a script by design
         doc.recompute()
         if not made:
             raise ValueError("the script showed nothing: call show(shape, name, ...) for every part")
         out = _measure(folder, made)
+        out["poses"] = drafting.poses
         true_sizes = [
             part["features"].get("true_size_mm") or sorted(part["size_mm"], reverse=True) for part in out["parts"]
         ]

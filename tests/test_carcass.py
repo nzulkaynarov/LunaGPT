@@ -38,6 +38,29 @@ def test_doors_and_a_plinth_change_only_what_they_must() -> None:
     assert left.size == (397, 16, 746) and left.at == (2, -16, 102)
     assert right.at[0] - (left.at[0] + left.size[0]) == 2 and right.at[0] + right.size[0] == 798  # 2 mm gaps
     assert left.kind == "door" and boards["Задняя стенка"].material == "ХДФ 4 мм"
+    # Doors hang in a pair that opens from the middle; each has a handle by its opening edge, near the top
+    # of a low door, standing off its face.
+    assert (left.hinge, right.hinge) == ("left", "right")
+    grip_left, grip_right = boards["Ручка 1"], boards["Ручка 2"]
+    assert grip_left.size == (12, 26, 160) and grip_left.material == "металл" and grip_left.kind == "handle"
+    assert grip_left.at == (2 + 397 - 45 - 12, -42, 102 + 746 - 45 - 160) and grip_right.at[0] == 401 + 45
+    tall = by_name(CABINET.model_copy(update={"height": 2000}))
+    assert tall["Ручка 1"].at[2] == 920  # a tall door is pulled at hand height: the handle's middle at 1000
+
+
+def test_the_piece_is_told_in_a_few_lines_and_shown_with_its_doors_open() -> None:
+    assert carcass.facts(CABINET) == ["800 × 850 × 516 мм", "Полок: 1, между ними 351 мм", "Дверей: 2", "Цоколь 100 мм"]
+    assert carcass.facts(SHELVING)[:2] == ["900 × 1800 × 300 мм", "Секций: 2, каждая 426 мм шириной"]
+    text = carcass.script(CABINET)
+    for pose in (
+        "pose('Дверь 1', (2, -16, 0), (0, 0, 1), -112)", "pose('Ручка 1', (2, -16, 0), (0, 0, 1), -112)",
+        "pose('Дверь 2', (798, -16, 0), (0, 0, 1), 112)", "pose('Ручка 2', (798, -16, 0), (0, 0, 1), 112)",
+    ):  # fmt: skip
+        assert pose in text, pose
+    assert "pose(" not in carcass.script(SHELVING)
+    oak = CABINET.model_copy(update={"material": "ЛДСП 16 мм, дуб", "door_material": "МДФ 16 мм, олива"})
+    doors = [b.material for b in carcass.boards(oak) if b.kind == "door"]
+    assert doors == ["МДФ 16 мм, олива"] * 2 and by_name(oak)["Дно"].material == "ЛДСП 16 мм, дуб"
 
 
 def test_sizes_that_cannot_be_built_are_refused_with_the_reason() -> None:
@@ -74,18 +97,20 @@ def test_what_goes_against_a_norm_is_said_with_the_norm() -> None:
 def test_the_script_is_the_boards_and_the_sheets_a_maker_needs() -> None:
     text = carcass.script(CABINET)
     assert carcass.script(CABINET) == text  # the same numbers, the same piece
-    assert text.count("show(Part.makeBox(") == len(carcass.boards(CABINET)) == 9
+    assert text.count("show(Part.makeBox(") == len(carcass.boards(CABINET)) == 11
+    assert text.count("bought=True") == 2  # the handles are bought, not made
     assert "show(Part.makeBox(397, 16, 746, App.Vector(2, -16, 102)), 'Дверь 1'" in text
     for line in (
         "sheet('Общий вид')", "view('front', title='Вид спереди')", "dim((0, 0, 0), (800, 0, 0))",
         "dim((0, 0, 0), (0, 0, 850), side='left')", "dim((0, -16, 0), (0, 500, 0))",
-        "view('front', hide=['Дверь'], title='Вид спереди. Двери не показаны')",
+        "view('front', hide=['Дверь', 'Ручка'], title='Внутри, двери сняты')",
         "dim((800, 0, 0), (800, 0, 100), side='right')", "item('Петля накладная', 4, 'число уточнить')",
-        "item('Конфирмат 7×50', 12, 'оценка')", "item('Полкодержатель', 4)", "item('Ручка', 2)",
+        "item('Конфирмат 7×50', 12, 'оценка')", "item('Полкодержатель', 4)", "view('left', title='Вид сбоку')",
         "require('Кромки деталей из плиты облицевать кромкой.')",
         "require('Предельные отклонения габаритных размеров ±4 мм.')",
     ):  # fmt: skip
         assert line in text, line
     open_shelving = carcass.script(SHELVING)
     assert "hide=" not in open_shelving and "Петля" not in open_shelving and "sheet('Внутри')" not in open_shelving
-    assert open_shelving.count("side='above'") == 2 and open_shelving.count("side='right'") == 4
+    assert "side='above'" not in open_shelving and open_shelving.count("side='right'") == 4
+    assert "dim((16, 0, 0), (442, 0, 0))" in open_shelving and "dim((458, 0, 0), (884, 0, 0))" in open_shelving

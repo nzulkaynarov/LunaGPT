@@ -17,6 +17,9 @@ from pydantic import BaseModel, Field
 
 BACK_MM = 4.0  # the hardboard back
 DOOR_GAP_MM = 2.0  # ГОСТ 16371-2014, п. 5.2.2: a door's gap is at most 2 mm a side
+HANDLE_MM = (12.0, 26.0, 160.0)  # a plain bar handle: across, standing off the door, tall
+HANDLE_EDGE_MM = 45.0  # from the door's opening edge, and from its top on a low door
+OPEN_DEGREES = 112.0
 SHELF_SETBACK_MM = 20.0  # a shelf behind a door stops short of it
 PLINTH_SETBACK_MM = 50.0  # ГОСТ 13025.1-85, п. 10: a plinth is set back at least 50 mm
 # What a shelf carries, as ГОСТ 19882 loads it, in newtons per square metre.
@@ -40,6 +43,7 @@ class Carcass(BaseModel):
     depth: float = Field(ge=150, le=900)
     board: float = Field(default=16.0, ge=10, le=40)  # thickness of the boards
     material: str = "ЛДСП 16 мм"
+    door_material: str | None = None  # when the doors are of another board or finish than the body
     partitions: int = Field(default=0, ge=0, le=6)  # uprights inside; sections are one more
     shelves: int = Field(default=0, ge=0, le=12)  # in every section
     back: bool = True
@@ -56,7 +60,8 @@ class Board:
     size: tuple[float, float, float]  # along the width, the depth and the height
     at: tuple[float, float, float]
     material: str
-    kind: Literal["body", "back", "door"] = "body"
+    kind: Literal["body", "back", "door", "handle"] = "body"
+    hinge: Literal["", "left", "right"] = ""  # the side a door hangs on; a handle goes with its door
 
 
 @dataclass(frozen=True)
@@ -118,7 +123,30 @@ def boards(spec: Carcass) -> list[Board]:
         for index in range(spec.doors):
             x = DOOR_GAP_MM + index * (door_w + DOOR_GAP_MM)
             at = (x, -t, spec.plinth + DOOR_GAP_MM)
-            out.append(Board(f"Дверь {index + 1}", (door_w, t, door_h), at, spec.material, "door"))
+            # Doors hang in pairs that open away from each other; a single door hangs on the left.
+            hinge: Literal["left", "right"] = "left" if index % 2 == 0 else "right"
+            board = spec.door_material or spec.material
+            out.append(Board(f"Дверь {index + 1}", (door_w, t, door_h), at, board, "door", hinge))
+            # A tall door is pulled at hand height, a low one near its top edge.
+            low = 1000.0 - HANDLE_MM[2] / 2 if door_h > 1200 else at[2] + door_h - HANDLE_EDGE_MM - HANDLE_MM[2]
+            from_edge = door_w - HANDLE_EDGE_MM - HANDLE_MM[0] if hinge == "left" else HANDLE_EDGE_MM
+            grip = (x + from_edge, -t - HANDLE_MM[1], low)
+            out.append(Board(f"Ручка {index + 1}", HANDLE_MM, grip, "металл", "handle", hinge))
+    return out
+
+
+def facts(spec: Carcass) -> list[str]:
+    """What the piece is, in a few short lines a person takes in at a glance."""
+    sections = spec.partitions + 1
+    out = [f"{spec.width:g} × {spec.height:g} × {spec.depth + (spec.board if spec.doors else 0):g} мм"]
+    if sections > 1:
+        out.append(f"Секций: {sections}, каждая {section_width(spec):.0f} мм шириной")
+    if spec.shelves:
+        out.append(f"Полок: {spec.shelves * sections}, между ними {shelf_gap(spec):.0f} мм")
+    if spec.doors:
+        out.append(f"Дверей: {spec.doors}")
+    if spec.plinth:
+        out.append(f"Цоколь {spec.plinth:g} мм")
     return out
 
 
@@ -188,20 +216,28 @@ def script(spec: Carcass) -> str:
     requirements a maker needs. It is plain text a person can open and change by hand."""
     t, w, h = spec.board, spec.width, spec.height
     body, door = spec.color, spec.door_color or spec.color
-    colors = {"body": body, "back": (0.93, 0.93, 0.9), "door": door}
+    colors = {"body": body, "back": (0.93, 0.93, 0.9), "door": door, "handle": (0.12, 0.12, 0.13)}
     lines = [f"# {spec.title}: {w:g} × {h:g} × {spec.depth:g} мм. Собрано по размерам, без догадок."]
     for board in boards(spec):
         dx, dy, dz = board.size
+        bought = ", bought=True" if board.kind == "handle" else ""
         lines.append(
             f"show(Part.makeBox({dx:g}, {dy:g}, {dz:g}, App.Vector{_vector(board.at)}), {board.name!r}, "
-            f"color={colors[board.kind]!r}, material={board.material!r})"
+            f"color={colors[board.kind]!r}, material={board.material!r}{bought})"
         )
+    for board in boards(spec):  # how the doors stand when the piece is shown in use
+        if not board.hinge:
+            continue
+        leaf = next(b for b in boards(spec) if b.kind == "door" and b.name.split()[-1] == board.name.split()[-1])
+        edge = leaf.at[0] if board.hinge == "left" else leaf.at[0] + leaf.size[0]
+        swing = -OPEN_DEGREES if board.hinge == "left" else OPEN_DEGREES
+        lines.append(f"pose({board.name!r}, {_vector((edge, -t, 0))}, (0, 0, 1), {swing:g})")
     clear, gap = section_width(spec), shelf_gap(spec)
     inner: list[str] = []
     if spec.partitions:  # the clear width of every section
         for section in range(spec.partitions + 1):
             x = t + section * (clear + t)
-            inner.append(f"dim({_vector((x, 0, 0))}, {_vector((x + clear, 0, 0))}, side='above')")
+            inner.append(f"dim({_vector((x, 0, 0))}, {_vector((x + clear, 0, 0))})")
     if spec.plinth:
         inner.append(f"dim({_vector((w, 0, 0))}, {_vector((w, 0, spec.plinth))}, side='right')")
     if spec.shelves:  # from the bottom board up, the step from one shelf's top to the next
@@ -217,7 +253,7 @@ def script(spec: Carcass) -> str:
     lines.append("sheet('Общий вид')")
     if spec.doors:
         lines += ["view('front', title='Вид спереди')", *overall, *side_view]
-        lines += ["sheet('Внутри')", "view('front', hide=['Дверь'], title='Вид спереди. Двери не показаны')", *inner]
+        lines += ["sheet('Внутри')", "view('front', hide=['Дверь', 'Ручка'], title='Внутри, двери сняты')", *inner]
     else:
         lines += ["view('front', title='Вид спереди')", *overall, *inner, *side_view]
     joints = 2 * (2 + spec.partitions) + (2 if spec.plinth else 0)  # ends of boards that meet an upright
@@ -226,7 +262,6 @@ def script(spec: Carcass) -> str:
         lines.append(f"item('Полкодержатель', {4 * spec.shelves * (spec.partitions + 1)})")
     if spec.doors:
         lines.append(f"item('Петля накладная', {2 * spec.doors}, 'число уточнить')")
-        lines.append(f"item('Ручка', {spec.doors})")
     lines.append("require('Кромки деталей из плиты облицевать кромкой.')")
     if spec.doors:
         lines.append("require('Зазоры дверей по краям и между собой 2 мм.')")

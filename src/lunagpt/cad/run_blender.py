@@ -2,25 +2,28 @@
 in the parts' own colours, from three sides, so the engineer and the checker can look at it.
 
 Reads `build.json` and the STL files beside it; writes look_1.png (front left), look_2.png (front right)
-and look_3.png (from above): fast working pictures. Then show.png, the one picture meant for a person.
+and look_3.png (from above): fast working pictures. Then show.png and show_open.png, the pictures meant
+for a person: the piece in a room with its surfaces finished, closed and in use.
 """
 
-import contextlib
 import json
 import math
 import os
 import sys
+import traceback
 from typing import Any
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 MM = 0.001
 SIZE = (900, 700)
 DIRECTIONS = ((-0.7, -1.0, 0.5), (0.9, -0.6, 0.35), (0.05, -0.2, 1.0))
-SHOW_SIZE = (1400, 1400)
-SHOW_LENS = 110.0
-SHOW_DIRECTION = (-0.62, -1.0, 0.38)
+SHOW_SIZE = (1500, 1500)
+SHOW_LENS = 70.0
+SHOW_DIRECTION = (-0.62, -1.0, 0.3)  # a little to the left of the front, from about eye height
+SHOW_OPEN_DIRECTION = (-0.12, -1.0, 0.2)  # from the front: what matters now is inside
+SHOW_OTHER_DIRECTION = (0.7, -1.0, 0.35)
 
 
 def surface(name: str, rgb: list[float], roughness: float = 0.5) -> Any:
@@ -30,6 +33,117 @@ def surface(name: str, rgb: list[float], roughness: float = 0.5) -> Any:
     shader.inputs["Base Color"].default_value = (*rgb, 1.0)
     shader.inputs["Roughness"].default_value = roughness
     return material
+
+
+WOODS = ("дуб", "орех", "ясен", "бук", "сосн", "дерев", "шпон", "фанер", "берез", "берёз", "wood", "oak")
+METALS = ("металл", "сталь", "хром", "алюм", "латун", "metal", "steel")
+
+
+def finish(obj: Any, name: str, rgb: list[float], material: str) -> None:
+    """A surface a person recognises: wood shows its grain along the board, metal shines, paint is even.
+    What it is comes from the material's name; nothing is guessed from the colour."""
+    said = material.lower()
+    made = surface(name, rgb, 0.5)
+    shader = made.node_tree.nodes["Principled BSDF"]
+    if any(word in said for word in METALS):
+        shader.inputs["Metallic"].default_value = 1.0
+        shader.inputs["Roughness"].default_value = 0.32
+    elif any(word in said for word in WOODS):
+        tree = made.node_tree
+        # Where the surface is in the room, in metres. An imported part keeps its own millimetres, and
+        # grain measured in those is a thousand times too fine to see.
+        coords, mapping = tree.nodes.new("ShaderNodeNewGeometry"), tree.nodes.new("ShaderNodeMapping")
+        noise, ramp = tree.nodes.new("ShaderNodeTexNoise"), tree.nodes.new("ShaderNodeValToRGB")
+        along = max(range(3), key=lambda axis: obj.dimensions[axis])
+        scale = [9.0, 9.0, 9.0]
+        scale[along] = 0.5  # stretched along the board: streaks, not spots
+        mapping.inputs["Scale"].default_value = scale
+        noise.inputs["Scale"].default_value = 5.0
+        noise.inputs["Detail"].default_value = 8.0
+        ramp.color_ramp.elements[0].position, ramp.color_ramp.elements[1].position = 0.3, 0.72
+        ramp.color_ramp.elements[0].color = (*[c * 0.68 for c in rgb], 1.0)
+        ramp.color_ramp.elements[1].color = (*[min(1.0, c * 1.06) for c in rgb], 1.0)
+        tree.links.new(coords.outputs["Position"], mapping.inputs["Vector"])
+        tree.links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+        tree.links.new(noise.outputs[0], ramp.inputs[0])
+        tree.links.new(ramp.outputs["Color"], shader.inputs["Base Color"])
+        shader.inputs["Roughness"].default_value = 0.45
+    else:
+        shader.inputs["Roughness"].default_value = 0.6
+    obj.data.materials.clear()
+    obj.data.materials.append(made)
+    if max(obj.dimensions) < 6.0:  # not the room's floor
+        edge = obj.modifiers.new("edge", "BEVEL")  # a real board's edge catches the light; a sharp one looks drawn
+        edge.width, edge.segments, edge.limit_method = 0.0008, 2, "ANGLE"
+
+
+def show(folder: str, build: dict[str, Any], objects: list[Any], low: Any, high: Any, floor: Any) -> None:
+    """The pictures for a person: the piece in a room, as it stands and as it is used. show.png is the
+    piece closed; show_open.png has every posed part moved (doors swung open), or, when nothing is
+    posed, the piece from its other side. A failure here costs the pictures, never the model."""
+    try:
+        _show(folder, build, objects, low, high, floor)
+    except Exception:
+        with open(os.path.join(folder, "show_error.txt"), "w", encoding="utf-8") as fh:
+            fh.write(traceback.format_exc())
+
+
+def _show(folder: str, build: dict[str, Any], objects: list[Any], low: Any, high: Any, floor: Any) -> None:
+    scene = bpy.context.scene
+    camera = scene.camera
+    for obj, part in zip(objects, build["parts"], strict=True):
+        finish(obj, part["name"], part["color"], part.get("material", ""))
+    floor.data.materials.clear()
+    finish(floor, "room floor", [0.5, 0.41, 0.33], "wood")  # a darker floor: the piece stands on something
+    size = high - low
+    centre = (low + high) / 2
+    reach = max(size.length, 0.3)
+    bpy.ops.mesh.primitive_plane_add(size=reach * 30, location=(centre.x, high.y + 0.002, low.z))
+    wall = bpy.context.object
+    wall.rotation_euler = (math.radians(90), 0, 0)
+    wall.data.materials.append(surface("room wall", [0.84, 0.83, 0.81], 0.9))
+    for light in [o for o in scene.objects if o.type == "LIGHT"]:
+        bpy.data.objects.remove(light)
+    # The window's light and what the room returns. Stronger than this and beige turns white, olive mint.
+    for turn, tilt, energy in ((-38, 52, 1.9), (48, 62, 0.5)):
+        bpy.ops.object.light_add(type="SUN", rotation=(math.radians(tilt), 0, math.radians(turn)))
+        bpy.context.object.data.energy = energy
+        bpy.context.object.data.angle = math.radians(18)  # a wide source: soft shadows
+    scene.world.node_tree.nodes["Background"].inputs["Color"].default_value = (1, 1, 1, 1)
+    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.45
+    for name, value in (("use_gtao", True), ("use_soft_shadows", True), ("use_raytracing", True)):
+        if hasattr(scene.eevee, name):
+            setattr(scene.eevee, name, value)
+    if hasattr(scene.eevee, "taa_render_samples"):
+        scene.eevee.taa_render_samples = 48
+    if scene.render.engine == "CYCLES":
+        scene.cycles.samples = 48
+    scene.render.resolution_x, scene.render.resolution_y = SHOW_SIZE
+    camera.data.lens = SHOW_LENS
+    aspect = SHOW_SIZE[1] / SHOW_SIZE[0]
+    half = math.atan(camera.data.sensor_width / 2 / camera.data.lens)
+
+    def shoot(direction: tuple[float, float, float], name: str, wider: float = 1.0) -> None:
+        distance = reach / 2 / math.sin(min(half, math.atan(math.tan(half) * aspect))) * 1.12 * wider
+        camera.location = centre + Vector(direction).normalized() * distance
+        camera.rotation_euler = (centre - camera.location).to_track_quat("-Z", "Y").to_euler()
+        camera.data.clip_end = distance * 10
+        scene.render.filepath = os.path.join(folder, name)
+        bpy.ops.render.render(write_still=True)
+
+    shoot(SHOW_DIRECTION, "show.png")
+    by_name: dict[str, list[Any]] = {}
+    for obj, part in zip(objects, build["parts"], strict=True):
+        by_name.setdefault(part["name"], []).append(obj)
+    moved = False
+    for pose in build.get("poses") or []:
+        point = Vector(pose["point"]) * MM
+        turn = Matrix.Rotation(math.radians(pose["degrees"]), 4, Vector(pose["axis"]).normalized())
+        for obj in by_name.get(pose["name"], []):
+            obj.matrix_world = Matrix.Translation(point) @ turn @ Matrix.Translation(-point) @ obj.matrix_world
+            moved = True
+    # Open doors reach out towards the viewer: the same place to stand, a step further back.
+    shoot(SHOW_OPEN_DIRECTION if moved else SHOW_OTHER_DIRECTION, "show_open.png", 1.12 if moved else 1.0)
 
 
 def main() -> None:
@@ -87,22 +201,7 @@ def main() -> None:
                 scene.render.engine = "CYCLES"
                 scene.cycles.samples = 24
                 bpy.ops.render.render(write_still=True)
-    # One more picture, for a person and not for a checker: the piece alone on nothing, to be laid on a
-    # white sheet, seen from far through a long lens so its upright edges stay upright.
-    floor.hide_render = True
-    scene.render.film_transparent = True
-    scene.render.image_settings.color_mode = "RGBA"
-    # The light stays as it was for the working pictures: brighter, and beige turns white on the sheet.
-    scene.render.resolution_x, scene.render.resolution_y = SHOW_SIZE
-    camera.data.lens = SHOW_LENS
-    half = math.atan(camera.data.sensor_width / 2 / camera.data.lens)
-    distance = radius / math.sin(half) * 1.05
-    camera.location = centre + Vector(SHOW_DIRECTION).normalized() * distance
-    camera.rotation_euler = (centre - camera.location).to_track_quat("-Z", "Y").to_euler()
-    camera.data.clip_end = distance * 10
-    scene.render.filepath = os.path.join(folder, "show.png")
-    with contextlib.suppress(RuntimeError):  # without it the sheet goes out with no colour picture
-        bpy.ops.render.render(write_still=True)
+    show(folder, build, objects, low, high, floor)
 
 
 main()

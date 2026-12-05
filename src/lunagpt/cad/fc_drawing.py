@@ -55,6 +55,7 @@ MAX_DIMS_PER_VIEW = 40
 MAX_LABELS_PER_VIEW = 12
 MAX_ITEMS = 60
 MAX_REQUIREMENTS = 12
+MAX_POSES = 40
 SAME_MM = 0.5  # parts whose sizes agree this closely are the same part of the specification
 PLATE_VOLUME = 0.01  # a plate's volume is its largest face times its thickness, this closely
 OUTLINE_AREA = 0.002  # and a plain rectangle or disc fills its own outline this closely
@@ -78,6 +79,7 @@ class Drafting:
         self.details: dict[str, dict[str, Any]] = {}  # part name -> the sizes and notes asked for it
         self.items: list[dict[str, Any]] = []
         self.requirements: list[str] = []
+        self.poses: list[dict[str, Any]] = []
         self._target: dict[str, Any] | None = None
 
     def sheet(self, title: str) -> None:
@@ -132,6 +134,22 @@ class Drafting:
         if len(self.items) >= MAX_ITEMS:
             raise ValueError(f"too many bought items: at most {MAX_ITEMS}")
         self.items.append({"name": str(name)[:80], "quantity": quantity, "note": str(note)[:40]})
+
+    def pose(
+        self, name: str, point: tuple[float, float, float], axis: tuple[float, float, float], degrees: float
+    ) -> None:
+        """How a part moves when the piece is shown in use: a door swung open about its hinge line.
+        Only the picture for people uses it; the model, its sizes and its drawings stay as built."""
+        if len(self.poses) >= MAX_POSES:
+            raise ValueError(f"too many poses: at most {MAX_POSES}")
+        self.poses.append(
+            {
+                "name": str(name),
+                "point": [float(v) for v in point],
+                "axis": [float(v) for v in axis],
+                "degrees": float(degrees),
+            }
+        )
 
     def require(self, text: str) -> None:
         """One line of the technical requirements printed on the first sheet."""
