@@ -10,6 +10,7 @@ with the overall size outermost, and the same numbers as the cut list.
 The sheets are landscape A4. They do not claim to follow ЕСКД; the strict set remains for whoever asks.
 """
 
+import copy
 import os
 import tempfile
 from dataclasses import dataclass, field
@@ -396,21 +397,43 @@ def _badges(c: Canvas, view: dict[str, Any], x0: float, y0: float, k: float, nam
             _text(c, names[mark["position"]], sx, sy - H_BODY / 2, H_BODY, INK, anchor="middle", bold=True)
 
 
+def _lettered(chosen: list[dict[str, Any]], names: dict[int, str]) -> list[dict[str, Any]]:
+    """The views made ready to draw: every board lettered once, on the view of the inside first, and
+    a size already given on an earlier view not repeated (the back view's width)."""
+    views = [dict(copy.deepcopy(view), labels=[]) for view in chosen]
+    lettered: set[int] = set()
+    for view in sorted(views, key=lambda v: bool(v.get("whole", True))):
+        view["marks"] = [m for m in view["marks"] if m["position"] in names and m["position"] not in lettered]
+        lettered |= {m["position"] for m in view["marks"]}
+    given: set[tuple[bool, float]] = set()
+    for view in views:
+        view["dims"] = [d for d in view["dims"] if (d["side"] in ("left", "right"), d["value"]) not in given]
+        given |= {(d["side"] in ("left", "right"), d["value"]) for d in view["dims"]}
+        eskd.order_rows(view["dims"])
+    return views
+
+
+def _fitting(
+    every: list[dict[str, Any]], names: dict[int, str], room_w: float, room_h: float
+) -> tuple[list[dict[str, Any]], float, list[tuple[float, float]]]:
+    """As many of the views as fit the sheet side by side: a kitchen of two 3-metre rows does not fit
+    four views even at 1:100, and a passport with fewer views is better than none."""
+    for count in range(len(every), 0, -1):
+        views = _lettered(every[:count], names)
+        try:
+            k, places = _row(views, room_w, room_h)
+        except ValueError:
+            continue
+        return views, k, places
+    raise ValueError("not even one view fits the sheet")
+
+
 def sizes(c: Canvas, drawing: dict[str, Any], info: Info, sheet: int, of: int) -> str:
     """The second sheet: the piece from outside with its overall sizes, and inside with the sizes that
     place every board, each board lettered; the letters, what to buy and what to watch out for below."""
     left, right, top, floor = _top(c, info.title, "Размеры и что внутри")
     names = letters(drawing)
-    views = [dict(view, labels=[]) for s in drawing["sheets"] if "detail_of" not in s for view in s["views"]][:4]
-    lettered: set[int] = set()
-    for view in sorted(views, key=lambda v: bool(v.get("whole", True))):  # a view of the inside letters first
-        view["marks"] = [m for m in view["marks"] if m["position"] in names and m["position"] not in lettered]
-        lettered |= {m["position"] for m in view["marks"]}
-    given: set[tuple[bool, float]] = set()
-    for view in views:  # a size already given on an earlier view is not repeated: the back view's width
-        view["dims"] = [d for d in view["dims"] if (d["side"] in ("left", "right"), d["value"]) not in given]
-        given |= {(d["side"] in ("left", "right"), d["value"]) for d in view["dims"]}
-        eskd.order_rows(view["dims"])
+    every = [view for s in drawing["sheets"] if "detail_of" not in s for view in s["views"]][:4]
     third = (right - left - 16.0) / 3
     made = [line for line in drawing["specification"] if line["position"] in names]
     listed = [f"{line['name']} — {line['quantity']} шт." for line in made[:MAX_LISTED]]
@@ -418,7 +441,7 @@ def sizes(c: Canvas, drawing: dict[str, Any], info: Info, sheet: int, of: int) -
     warn = sum(len(_wrap(note, H_BODY, third - 5.0)) + 0.3 for note in info.notes)
     # The lists take what they need, warnings included; the views get the rest.
     lower = floor + 9.0 + LINE_STEP * max(len(listed) + (len(made) > MAX_LISTED), len(buy), warn)
-    k, places = _row(views, right - left, top - lower)
+    views, k, places = _fitting(every, names, right - left, top - lower)
     for view, (x, y) in zip(views, places, strict=True):
         _view(c, view, left + x, lower + y, k)
         _badges(c, view, left + x, lower + y, k, names)
