@@ -17,7 +17,6 @@ nothing: an answer names its question, «✅ Делаем» its version, «📥 
 
 import base64
 import contextlib
-import json
 import logging
 import shutil
 import time
@@ -42,7 +41,7 @@ from aiogram.utils.chat_action import ChatActionSender
 from lunagpt.assistant import project_llm
 from lunagpt.assistant.project_llm import CallFn
 from lunagpt.assistant.telegram import edit_screen, remove_menu, send_long, send_prompt
-from lunagpt.cad import carcass, jobs, kinds, naming, passport, photo, runner, store, wall
+from lunagpt.cad import carcass, jobs, kinds, naming, photo, runner, store, wall
 from lunagpt.cad.kinds import Draft
 from lunagpt.cad.store import Project
 from lunagpt.cad.wall import Wall
@@ -104,7 +103,7 @@ CAPTION_LIMIT = 1024
 CountFn = Callable[[int, str, float], Awaitable[None]]
 CallerFn = Callable[[list[float]], CallFn]  # a gateway call that adds what it cost to the list given
 MayAskFn = Callable[[AssistantMember], Awaitable[bool]]
-VERSION_FILES = ("passport.pdf", "show.png", "show_open.png", "drawings.pdf", "drawing.json", "model.step")
+VERSION_FILES = ("passport.pdf", "cut.csv", "show.png", "show_open.png", "drawings.pdf", "drawing.json", "model.step")
 IMAGE_SUFFIXES = {"image/png": "png", "image/webp": "webp"}
 
 
@@ -786,13 +785,12 @@ class PieceDesk:
 
     async def _cut_list(self, chat_id: int, project: Project) -> None:
         version = self._latest(project)
-        path = self._file(project, version, "drawing.json") if version is not None else None
+        path = self._file(project, version, "cut.csv") if version is not None else None
         if path is None:
             await self.open(chat_id, project, None, STALE)
             return
-        table = passport.cut_csv(json.loads(path.read_text(encoding="utf-8")))
         name = naming.version_file(project.id, version or 0, "_raskroy.csv")
-        document = BufferedInputFile(table.encode("utf-8"), filename=name)
+        document = BufferedInputFile(path.read_bytes(), filename=name)
         await self._bot.send_document(chat_id, document, caption=CUT_LIST)
 
     async def _offer_changes(self, chat_id: int, project: Project, draft: Draft, lead: str) -> None:
