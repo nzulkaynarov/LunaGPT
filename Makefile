@@ -1,5 +1,5 @@
 # LunaGPT Management Makefile
-.PHONY: help setup up down restart logs status test lint eval clean
+.PHONY: help setup up down restart logs status test lint eval photo-bench clean
 
 help: ## Показать список доступных команд
 	@grep -E '^[a-z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -38,6 +38,9 @@ eval: ## Прогнать проверки Luna (память, напомина�
 
 cad-bench: ## Прогнать набор CAD-заданий через настоящую службу и модели: инженер строит, контролёр судит
 	uv run python -m lunagpt.evals.cad_bench $(TASKS)
+
+photo-bench: ## Прочитать набор фото мебели по 3 раза и сверить с тем, что на них есть; FROM=папка — пересчитать бесплатно
+	uv run python -m lunagpt.evals.photo_bench $(if $(FROM),--from $(FROM)) $(CASES)
 
 clean: ## Удалить ВСЕ данные (память семьи, ключи шлюза, трассы); спросит подтверждение
 	@echo "Это удалит все базы LunaGPT. Последняя копия: $$(ls -1t /data/backups/lunagpt/lunagpt-*.dump 2>/dev/null | head -1)"

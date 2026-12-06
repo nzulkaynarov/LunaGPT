@@ -269,7 +269,7 @@ class ProjectDesk:
         self._watching: dict[str, asyncio.Task[None]] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         # A new piece is built from sizes by buttons; the consultant above serves projects begun before.
-        self.pieces = piece_desk.PieceDesk(bot, root, self._spawn, self._with_cost, count)
+        self.pieces = piece_desk.PieceDesk(bot, root, self._spawn, self._with_cost, count, may_ask)
 
     # ------------------------------------------------------------------ where a message goes
 
