@@ -205,6 +205,7 @@ def _paper(root: Path, folder: Path, job: RunJob) -> Paper:
         )
         paper.passport_sheets = passport.album(folder / "passport.pdf", drawing, card, shots)
         paper.passport = str((folder / "passport.pdf").relative_to(root))
+        (folder / CUT_LIST).write_text(passport.cut_csv(drawing), encoding="utf-8")
     except Exception as exc:
         logger.exception("the passport of run %s failed", job.id)
         paper.passport_error = f"{type(exc).__name__}: {exc}"[:300]
@@ -212,6 +213,7 @@ def _paper(root: Path, folder: Path, job: RunJob) -> Paper:
 
 
 PICTURES = ("show.png", "show_open.png")
+CUT_LIST = "cut.csv"  # the cut list for the saw shop, made here where the passport's letters are known
 
 
 PROBE_TIMEOUT_SECONDS = 60

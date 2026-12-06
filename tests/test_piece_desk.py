@@ -14,7 +14,7 @@ from telegram_fakes import fake_bot, last_sent, pressed
 
 from lunagpt.assistant import piece_desk
 from lunagpt.assistant.project_desk import ProjectDesk
-from lunagpt.cad import jobs, kinds, store
+from lunagpt.cad import jobs, kinds, passport, store
 from lunagpt.cad.carcass import Carcass
 from lunagpt.cad.jobs import Paper, RunJob, RunResult
 from lunagpt.models import AssistantMember
@@ -82,6 +82,7 @@ class World:
                 ):
                     (folder / name).write_bytes(data)
                 (folder / "drawing.json").write_text(json.dumps(DRAWING), encoding="utf-8")
+                (folder / "cut.csv").write_text(passport.cut_csv(DRAWING), encoding="utf-8")
                 paper = Paper(passport=str((folder / "passport.pdf").relative_to(self.root)))
                 result = RunResult(job=job.id, ok=not self.fail, folder=str(folder.relative_to(self.root)), paper=paper)
                 jobs.finish(self.root, result)
