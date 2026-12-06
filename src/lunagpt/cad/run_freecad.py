@@ -33,6 +33,9 @@ from lunagpt.cad import fc_drawing  # noqa: E402
 # 202 parts must not escape the check, as it did when this was 150.
 MAX_PARTS_FOR_PAIRS = 1500
 INTERSECTION_MM3 = 1.0
+# A part held by nothing: no other part, the floor or the wall within this. Gaps a maker leaves on purpose
+# (2 mm round a door on unmodelled hinges) stay inside it; a drawer box a centimetre from everything does not.
+TOUCH_MM = 3.0
 MAX_ERROR_CHARS = 1500
 
 
@@ -105,6 +108,51 @@ def _features(shape: Any) -> dict[str, Any]:
     return out
 
 
+def _floating(made: list[dict[str, Any]], whole: Any) -> list[str]:
+    """The parts that hang in the air: not held, through any chain of touching parts, by the floor (z=0,
+    where every model stands) or a wall. A side of the overall box is a wall when what stands on the floor
+    reaches it: a galley kitchen hangs its two rows of wall cabinets on the walls its base units stand
+    against, while a table top lifted off its legs touches only the edge of the box and hangs. A piece
+    with nothing on the floor (a shelf, a bracket) hangs on the wall behind it, its back. Nothing here
+    knows what holds what; it only asks the kernel which parts touch."""
+    shapes = [m["obj"].Shape for m in made]
+    boxes = [shape.BoundBox for shape in shapes]
+    group = list(range(len(made)))
+
+    def root(i: int) -> int:
+        while group[i] != i:
+            group[i] = group[group[i]]
+            i = group[i]
+        return i
+
+    for i, box in enumerate(boxes):
+        near = App.BoundBox(box)
+        near.enlarge(TOUCH_MM)
+        for j in range(i + 1, len(made)):
+            if root(i) == root(j) or not near.intersect(boxes[j]):
+                continue
+            try:
+                touching = shapes[i].distToShape(shapes[j])[0] <= TOUCH_MM
+            except Exception:  # noqa: BLE001 - a pair the kernel cannot measure is taken as touching
+                touching = True
+            if touching:
+                group[root(j)] = root(i)
+
+    def sides(box: Any) -> set[str]:
+        return {
+            side for side, on in (
+                ("x-", box.XMin <= whole.XMin + TOUCH_MM), ("x+", box.XMax >= whole.XMax - TOUCH_MM),
+                ("y-", box.YMin <= whole.YMin + TOUCH_MM), ("y+", box.YMax >= whole.YMax - TOUCH_MM),
+            ) if on
+        }  # fmt: skip
+
+    standing = {root(i) for i, box in enumerate(boxes) if box.ZMin <= TOUCH_MM}
+    reached = [sides(box) for i, box in enumerate(boxes) if root(i) in standing]
+    walls = set().union(*reached) if standing else {"y+"}
+    held = standing | {root(i) for i, box in enumerate(boxes) if sides(box) & walls}
+    return [m["name"] for i, m in enumerate(made) if root(i) not in held]
+
+
 def _measure(folder: str, made: list[dict[str, Any]]) -> dict[str, Any]:
     whole = Part.makeCompound([m["obj"].Shape for m in made]).BoundBox
     os.makedirs(os.path.join(folder, "parts"), exist_ok=True)
@@ -138,7 +186,9 @@ def _measure(folder: str, made: list[dict[str, Any]]) -> dict[str, Any]:
                     volume = a["obj"].Shape.common(b["obj"].Shape).Volume
                     if volume > INTERSECTION_MM3:
                         crossing.append(f"{a['name']} x {b['name']}: {volume / 1000:.1f} cm3")
+    checked = len(made) <= MAX_PARTS_FOR_PAIRS
     return {
+        "floating": _floating(made, whole) if checked else [],
         "overall_mm": {
             "x": round(whole.XLength, 1),
             "y": round(whole.YLength, 1),

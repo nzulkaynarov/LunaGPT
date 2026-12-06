@@ -114,6 +114,7 @@ class RunJob(BaseModel):
     # What the passport for people says beside the pictures: the piece in a few lines, and warnings.
     facts: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    steps: list[str] = Field(default_factory=list)  # how to assemble it, for the passport's last sheet
     created: float = Field(default_factory=time.time)
 
 
@@ -176,6 +177,7 @@ class RunResult(BaseModel):
     parts: list[Shown] = Field(default_factory=list)
     intersections: list[str] = Field(default_factory=list)
     pairs_checked: bool = True
+    floating: list[str] = Field(default_factory=list)  # parts held by nothing: no part, floor or wall
     looks: list[str] = Field(default_factory=list)  # pictures, as paths inside the projects folder
     paper: Paper = Field(default_factory=Paper)
     folder: str = ""  # the scratch folder, inside the projects folder

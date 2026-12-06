@@ -174,6 +174,12 @@ show(bar, "Брусок спинки", color=(0.6, 0.4, 0.2), material="брус
 leg = Part.makeCylinder(20, 450, App.Vector(300, 300, 0))
 show(leg, "Ножка", color=(0.2, 0.2, 0.2))
 """,
+    "lifted": """
+for x, y in ((30, 30), (530, 30), (30, 330), (530, 330)):  # set in under the top, as on a desk
+    show(Part.makeBox(40, 40, 700, App.Vector(x, y, 0)), "Ножка", color=(0.6, 0.4, 0.2))
+show(Part.makeBox(600, 400, 20, App.Vector(0, 0, 720)), "Столешница", color=(0.6, 0.4, 0.2))
+show(Part.makeBox(300, 200, 10, App.Vector(150, 100, 300)), "Полка", color=(0.6, 0.4, 0.2))
+""",
     "broken": "import nothing_like_this\n",
     "nothing": "x = Part.makeBox(1, 1, 1)\n",
     "closed": "CABINET",
@@ -293,6 +299,15 @@ def test_parts_that_run_through_each_other_are_found_by_the_kernel_whatever_they
 ) -> None:
     result, _ = runs["crossing"]
     assert result.ok and len(result.intersections) == 1 and result.intersections[0].startswith("Куб x Шар:")
+
+
+def test_a_part_held_by_nothing_is_named_and_what_stands_or_hangs_on_a_wall_is_not(
+    runs: dict[str, tuple[RunResult, Path]],
+) -> None:
+    lifted, _ = runs["lifted"]
+    assert lifted.ok and lifted.floating == ["Столешница", "Полка"]  # 20 mm over its legs, and in mid-air
+    for name in ("planter", "chest", "wardrobe", "hall"):
+        assert runs[name][0].floating == [], name
 
 
 def test_a_script_that_fails_or_shows_nothing_says_why(runs: dict[str, tuple[RunResult, Path]]) -> None:

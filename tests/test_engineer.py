@@ -58,11 +58,14 @@ class Models:
         return json.dumps(self.calls[index][1], ensure_ascii=False)
 
 
-def ran(ok: bool = True, crossing: list[str] | None = None, valid: bool = True, error: str = "") -> RunResult:
+def ran(
+    ok: bool = True, crossing: list[str] | None = None, valid: bool = True, error: str = "",
+    floating: list[str] | None = None,
+) -> RunResult:  # fmt: skip
     return RunResult(
         job="j", ok=ok, error=error, overall_mm={"x": 400.0, "y": 400.0, "z": 450.0},
         parts=[Shown(name="Кашпо", size_mm=[400, 400, 450], at_mm=[0, 0, 0], material="бетон", valid=valid)],
-        intersections=crossing or [],
+        intersections=crossing or [], floating=floating or [],
     )  # fmt: skip
 
 
@@ -82,9 +85,10 @@ async def test_the_engineer_builds_looks_and_the_checker_decides() -> None:
     worker = Worker()
     outcome = await engineer.design(models, CONTRACT, worker, {}, SKILLS)
 
-    assert outcome.accepted and outcome.met == 4 and (outcome.rounds, outcome.reviews) == (1, 0)
+    assert outcome.accepted and outcome.met == 5 and (outcome.rounds, outcome.reviews) == (1, 0)
     assert outcome.script == "show(a)" and outcome.summary == "Кашпо готово." and outcome.bom[0]["item"] == "Цемент"
-    assert [v.point for v in outcome.verdicts] == [*CONTRACT.criteria, engineer.NO_INTERSECTIONS, engineer.SOUND]
+    kernel = [engineer.NO_INTERSECTIONS, engineer.HELD, engineer.SOUND]
+    assert [v.point for v in outcome.verdicts] == [*CONTRACT.criteria, *kernel]
 
     # the engineer is told the contract and the skills that exist, and nothing about what may be built
     first = models.text(0)
@@ -140,6 +144,18 @@ async def test_the_kernel_answers_what_needs_no_judgement() -> None:
     )
     assert by_point[engineer.SOUND].met == "no" and not outcome.accepted  # the checker's two "yes" do not outvote it
     assert "Детали не проходят друг сквозь друга — не выполнено" in models.text(3)
+
+
+async def test_a_part_held_by_nothing_fails_the_work_and_is_named_to_the_engineer() -> None:
+    again = [FINISH, verdict("yes", "yes")] * engineer.MAX_REVIEWS
+    models = Models(call_of("run_model", script="v"), FINISH, verdict("yes", "yes"), *again)
+    worker = Worker(*[ran(floating=["Ящик левый"])] * (engineer.MAX_REVIEWS + 2))
+    outcome = await engineer.design(models, CONTRACT, worker, {}, SKILLS)
+    held = next(v for v in outcome.verdicts if v.point == engineer.HELD)
+    assert held.met == "no" and "Ящик левый" in held.evidence and not outcome.accepted
+    report = json.loads(engineer.facts(ran(floating=["Ящик левый"])))
+    assert report["floating_parts_held_by_nothing"] == ["Ящик левый"] and report["count_by_name"] == {"Кашпо": 1}
+    assert "висит в воздухе" in engineer.ENGINEER_PROMPT
 
 
 async def test_a_point_the_checker_skipped_or_could_not_judge_is_unclear_never_passed() -> None:
@@ -388,7 +404,7 @@ async def test_drawings_that_could_not_be_made_are_a_failure_not_a_silence() -> 
     assert not outcome.accepted
     assert (outcome.verdicts[-1].point, outcome.verdicts[-1].met) == (engineer.DOC_MADE, "no")
     assert json.loads(engineer.facts(broken))["drawings"] == {"error": broken.paper.error}
-    assert len(outcome.verdicts) == 5  # no sheets, so no points about them were put to the checker
+    assert len(outcome.verdicts) == 6  # no sheets, so no points about them were put to the checker
 
 
 async def test_the_engineer_may_look_at_its_own_sheets_before_finishing() -> None:

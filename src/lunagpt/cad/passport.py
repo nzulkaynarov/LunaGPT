@@ -46,6 +46,7 @@ class Info:
     author: str = ""
     date: str = ""
     notes: list[str] = field(default_factory=list)  # what to watch out for, in plain words
+    steps: list[str] = field(default_factory=list)  # how to put it together, in order; no sheet when empty
 
 
 def _text(
@@ -532,8 +533,40 @@ def cut_csv(drawing: dict[str, Any]) -> str:
     return "\ufeff" + "\r\n".join(rows) + "\r\n"
 
 
+MAX_STEPS = 16
+
+
+def assembly(c: Canvas, drawing: dict[str, Any], info: Info, sheet: int, of: int) -> None:
+    """How to put it together, step by step, beside what to buy: the sheet a person keeps open while
+    working. Parts are called by their names, as on the other sheets and in the cut list."""
+    left, right, top, floor = _top(c, info.title, "Как собрать")
+    wide = (right - left - 10.0) * 0.64
+    y = _heading(c, "По шагам", left, top - 2.0, wide)
+    for number, step in enumerate(info.steps[:MAX_STEPS], start=1):
+        text = step.strip()
+        if text[:2].rstrip(".").isdigit():  # a step that came numbered keeps one number, not two
+            text = text.split(".", 1)[-1].strip() or text
+        wrapped = _wrap(text, H_BODY, wide - 7.0)
+        if y - LINE_STEP * (len(wrapped) - 1) < floor:
+            break
+        _text(c, f"{number}.", left, y, H_BODY, INK, bold=True)
+        for line in wrapped:
+            _text(c, line, left + 7.0, y, H_BODY, INK)
+            y -= LINE_STEP
+        y -= 1.0
+    x = left + wide + 10.0
+    y = _heading(c, "Что купить", x, top - 2.0, right - x)
+    y = _lines(c, shopping(drawing) or ["Только детали из таблицы распила."], x, y, right - x, floor, hang=3.0)
+    if info.notes:
+        y = _heading(c, "Внимание", x, y - 4.0, right - x)
+        _warnings(c, info.notes, x, y, right - x, floor)
+    _text(c, CAREFUL, left, floor - 4.6, H_NOTE, SOFT)
+    _strip(c, info, sheet, of, "")
+    c.showPage()
+
+
 def album(path: Path, drawing: dict[str, Any], info: Info, pictures: list[Path] | None = None) -> list[dict[str, str]]:
-    """Write the passport: how it looks, its sizes and what is inside, the cut list."""
+    """Write the passport: how it looks, its sizes and what is inside, the cut list, how to assemble it."""
     _fonts()
     c = Canvas(str(path), pagesize=(PAGE_W * mm, PAGE_H * mm))
     c.setTitle(info.title)
@@ -541,7 +574,7 @@ def album(path: Path, drawing: dict[str, Any], info: Info, pictures: list[Path] 
     made = [line for line in drawing["specification"] if not line.get("bought")]
     tables = [made[start : start + TABLE_ROWS] for start in range(0, len(made), TABLE_ROWS)] or [[]]
     shown = [picture for picture in pictures or [] if picture.is_file()]
-    total = (1 if shown else 0) + 1 + len(tables)
+    total = (1 if shown else 0) + 1 + len(tables) + (1 if info.steps else 0)
     pages = []
     if shown:
         look(c, drawing, info, shown, 1, total)
@@ -551,5 +584,8 @@ def album(path: Path, drawing: dict[str, Any], info: Info, pictures: list[Path] 
     for index, rows in enumerate(tables):
         parts(c, drawing, info, rows, len(pages) + 1, total, index == len(tables) - 1)
         pages.append({"document": "Паспорт", "title": "Детали для распила", "scale": ""})
+    if info.steps:
+        assembly(c, drawing, info, len(pages) + 1, total)
+        pages.append({"document": "Паспорт", "title": "Как собрать", "scale": ""})
     c.save()
     return pages
