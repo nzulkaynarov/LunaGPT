@@ -29,7 +29,7 @@ from aiogram.types import (
 )
 from aiogram.utils.chat_action import ChatActionSender
 
-from lunagpt.assistant import piece_desk, project_llm
+from lunagpt.assistant import maker_desk, piece_desk, project_llm
 from lunagpt.assistant.project_llm import CallFn, Consulted, ModelsDown
 from lunagpt.assistant.telegram import Previews, edit_screen, remove_menu, send_long, send_prompt
 from lunagpt.cad import flow, jobs, naming, store
@@ -48,7 +48,7 @@ BTN_PROJECTS = "🏗 Проекты"
 # a "Что нового" line, which is what tells the family.
 PROJECT_ROLES: tuple[str, ...] = ("owner",)
 PREFIX = "pj"
-PROJECT_PREFIXES = {PREFIX, piece_desk.PREFIX}
+PROJECT_PREFIXES = {PREFIX, piece_desk.PREFIX, maker_desk.PREFIX}
 PAGE_SIZE = 6
 SESSION_IDLE_SECONDS = 30 * 60
 MAX_ATTEMPTS = 3  # how many times the engineer may fix a model the checks refused
@@ -268,8 +268,12 @@ class ProjectDesk:
         self._offers: dict[int, str] = {}  # an offer made during a reply that has not been sent yet
         self._watching: dict[str, asyncio.Task[None]] = {}
         self._tasks: set[asyncio.Task[None]] = set()
-        # A new piece is built from sizes by buttons; the consultant above serves projects begun before.
-        self.pieces = piece_desk.PieceDesk(bot, root, self._spawn, self._with_cost, count, may_ask)
+        # A new piece: a ready scheme by buttons, or a photo read into one (piece_desk); anything else, from
+        # a photo or words, goes to the engineer (maker_desk). The consultant above serves older projects.
+        self.maker = maker_desk.MakerDesk(bot, root, self._spawn, self._with_cost, count, may_ask)
+        self.pieces = piece_desk.PieceDesk(
+            bot, root, self._spawn, self._with_cost, count, may_ask, to_engineer=self.maker.start
+        )
 
     # ------------------------------------------------------------------ where a message goes
 
@@ -285,12 +289,13 @@ class ProjectDesk:
         return session
 
     def in_session(self, user_id: int) -> bool:
-        return self._session(user_id) is not None or self.pieces.waiting(user_id)
+        return self._session(user_id) is not None or self.pieces.waiting(user_id) or self.maker.waiting(user_id)
 
     def leave(self, user_id: int) -> None:
         """A tap on the main menu means the person moved on; the project keeps its place."""
         self._sessions.pop(user_id, None)
         self.pieces.drop(user_id)
+        self.maker.drop(user_id)
 
     def _enter(self, user_id: int, mode: str, project: int | None = None) -> None:
         self._sessions[user_id] = Session(mode=mode, project=project, at=time.monotonic())
@@ -393,6 +398,8 @@ class ProjectDesk:
         user_id = member.telegram_id
         if await self.pieces.on_input(member, text, image, image_type):
             return True
+        if self.maker.waiting(user_id):
+            return await self.maker.on_input(member, text, image, image_type)
         session = self._session(user_id)
         if session is None:
             return False
@@ -727,8 +734,9 @@ class ProjectDesk:
         resumed = 0
         if not self.installed:
             return 0
+        await self.maker.resume()
         for project in store.projects(self._root):
-            if project.job is None:
+            if project.job is None or project.contract is not None:
                 continue
             if not project.job.id:
                 await self._fail(project.owner, project.id, "работа прервалась")
@@ -806,7 +814,13 @@ class ProjectDesk:
             return
         if prefix == piece_desk.PREFIX:
             self._sessions.pop(user_id, None)
+            self.maker.drop(user_id)
             await self.pieces.handle(callback, member, args)
+            return
+        if prefix == maker_desk.PREFIX:
+            self._sessions.pop(user_id, None)
+            self.pieces.drop(user_id)
+            await self.maker.handle(callback, member, args)
             return
         code = args[0] if args else "l"
         if code == "l":
@@ -815,7 +829,16 @@ class ProjectDesk:
             self.leave(user_id)
             await self._edit(callback, *self.library(member, shelf, page))
             return
-        if code in ("n", "st"):  # a new project, also from an old button or an offer in the chat: by sizes
+        if code == "st":  # an offer in the chat: what was said and sent there starts the piece
+            self.leave(user_id)
+            seed = self._seeds.take(user_id, args[1] if len(args) > 1 else None)
+            await remove_menu(callback)
+            if seed is None:
+                await self.pieces.choose(user_id)
+            else:
+                await self.pieces.from_seed(member, seed.text, seed.image, seed.image_type)
+            return
+        if code == "n":  # an old button: the first screen of a new piece
             self.leave(user_id)
             await remove_menu(callback)
             await self.pieces.choose(user_id)
@@ -838,9 +861,12 @@ class ProjectDesk:
             return
         if code == "o":
             self.leave(user_id)
+            message = callback.message if isinstance(callback.message, Message) else None
             if project.piece is not None:
-                message = callback.message if isinstance(callback.message, Message) else None
                 await self.pieces.open(user_id, project, message)
+                return
+            if project.contract is not None:
+                await self.maker.open(user_id, project, message)
                 return
             await self._edit(callback, card_text(project), moves_keyboard(project))
             return

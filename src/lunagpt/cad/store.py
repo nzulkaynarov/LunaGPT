@@ -105,6 +105,10 @@ class Project(BaseModel):
     # A piece built from sizes (kinds.Draft, dumped): its kind, the answers so far and the next question.
     # Such a project has no consultant and no engineer; nothing in it asks a model.
     piece: dict[str, Any] | None = None
+    # A piece the engineer builds from an agreed plan (what assistant/maker_desk.py keeps of it: the
+    # contract's fields and the sizes), and what the checker said of the last final build.
+    contract: dict[str, Any] | None = None
+    report: dict[str, Any] = Field(default_factory=dict)
 
     def latest(self) -> Version | None:
         return self.versions[-1] if self.versions else None

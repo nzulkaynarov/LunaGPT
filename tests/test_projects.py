@@ -15,7 +15,7 @@ import pytest
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from telegram_fakes import fake_bot, last_sent, pressed
 
-from lunagpt.assistant import piece_desk, project_desk, project_llm
+from lunagpt.assistant import project_desk, project_llm
 from lunagpt.assistant.project_desk import ProjectDesk
 from lunagpt.cad import flow, gate, jobs, naming, store
 from lunagpt.cad.jobs import BuildJob, BuildResult, Check, Contact, Part
@@ -91,6 +91,10 @@ def built(job: BuildJob, root: Path, ok: bool = True, **more: Any) -> BuildResul
     return result
 
 
+DESK_ASK = ("ask", {"title": "Письменный стол", "question": "Какой ширины стол?", "options": ["100 см", "120 см"],
+                    "recommended": 2})  # fmt: skip
+
+
 class World:
     """The desk with a fake Telegram, scripted models and a worker that answers as the test says."""
 
@@ -101,6 +105,7 @@ class World:
         self.bot.send_photo = AsyncMock()
         self.bot.send_document = AsyncMock()
         self.bot.send_chat_action = AsyncMock()
+        self.bot.delete_message = AsyncMock()
         self.count = AsyncMock()
         self.add_to_list = AsyncMock(return_value="Добавила в список.")
         self.ask_reminder = AsyncMock()
@@ -693,10 +698,14 @@ async def test_a_wish_in_the_ordinary_chat_becomes_a_project_with_its_photo(worl
     w.bot.send_message.assert_not_called()  # no message of its own: the button goes under Luna's reply
     markup = w.desk.offer_markup(OWNER)
     assert titles(markup) == ["🏗 Начать проект"] and w.desk.offer_markup(OWNER) is None  # under one reply only
-    await w.press(markup, "🏗 Начать проект")  # a piece is built from sizes: the first screen is what to make
-    text, kinds_markup = w.sent()
-    assert text == piece_desk.CHOOSE and "🗄 Комод" in titles(kinds_markup)
-    assert store.projects(w.root) == []  # nothing is made until a piece is chosen
+    w.models.replies = [("reading", {"is_furniture": False, "what": "письменный стол"}), DESK_ASK]
+    await w.press(markup, "🏗 Начать проект")  # the photo is read; not furniture of boxes, so the engineer asks
+    text, answers = w.sent()
+    assert "Какой ширины" in text and "⭐ 120 см" in titles(answers)
+    opening = w.models.calls[-1][1][1]["content"]
+    assert opening[0]["image_url"]["url"].startswith("data:image/png") and "хочу такой шкаф" in opening[1]["text"]
+    [project] = store.projects(w.root)
+    assert project.title == "Письменный стол" and project.photos and project.contract == {}
 
 
 async def test_without_the_cad_part_the_section_says_so_and_offers_nothing(tmp_path: Path) -> None:
@@ -793,12 +802,13 @@ async def test_the_chat_model_may_offer_or_find_a_project_only_for_who_has_the_s
     assert {"offer_project", "find_project"} <= set(names)
     assert "«🏗 Проекты»" in names["offer_project"].prompt and "готовой мебели" in names["offer_project"].prompt
 
-    assert "целиком пока не строишь" in names["offer_project"].prompt  # a kitchen is not promised
+    assert "столы, кровати" in names["offer_project"].prompt  # not only furniture of boxes
     assert "Размеры по фото не угадываются" in names["offer_project"].prompt
     said = await names["offer_project"].run({"idea": "хочу такой шкаф"})
     assert said.startswith("Человеку показано:")
+    w.models.replies = [("reading", {"is_furniture": False, "what": "шкаф-купе"}), DESK_ASK]
     await w.press(w.desk.offer_markup(OWNER), "🏗 Начать проект")
-    assert w.sent()[0] == piece_desk.CHOOSE
+    assert "Какой ширины" in w.sent()[0]  # the photo read, then the engineer's first question
 
     said = await names["find_project"].run({"query": "тумба"})
     assert "показаны кнопками" in said and "Тумба под телевизор" in titles(w.sent()[1])[0]

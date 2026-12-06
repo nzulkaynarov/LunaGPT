@@ -54,9 +54,11 @@ LIST = "pj:l:a:0"  # back to the projects list, which project_desk draws
 PROMPT_IDLE_SECONDS = 30 * 60
 PENDING_IDLE_SECONDS = 6 * 60 * 60  # a reading not yet agreed to is forgotten after this
 TAP_REPEAT_SECONDS = 3.0  # the same button pressed again within this is one press
-READS_PER_DAY = 15  # paid photo readings a person may have in a day
 
-CHOOSE = "🏗 Что делаем?\nПришли фото понравившейся мебели или выбери вещь, дальше — размеры."
+CHOOSE = (
+    "🏗 Что делаем?\nПришли фото или опиши словами — сделаю что угодно из плиты, дерева, металла. "
+    "Или выбери готовую вещь, дальше только размеры."
+)
 BUILDING = "🛠 Собираю «{title}». Обычно это 15–30 секунд."
 TYPE_SIZE = "✍️ Напиши размер в миллиметрах ответом на это сообщение, например 900."
 AWAY = "⚠️ Служба, которая строит вещи, сейчас не отвечает. Ответы сохранены: нажми «🔁 Собрать», когда она вернётся."
@@ -71,11 +73,13 @@ CHANGE = "✏️ Что поменять в «{title}»?"
 COPIED = "🧬 «{title}» — новый проект на основе «{source}». Что поменяем?"
 NOT_YOURS = "Этот проект не найден среди твоих."
 STALE = "Эта кнопка уже не действует. Вот проект сейчас."
-SEND_PHOTO = "📷 Пришли фото мебели, которую хочешь повторить, ответом на это сообщение."
-NEED_PHOTO = "Нужна фотография."
+SEND_PHOTO = (
+    "📷 Пришли фото или опиши словами, что хочешь сделать, ответом на это сообщение: «письменный стол с двумя "
+    "ящиками», «кровать с ящиками под матрас 160 × 200»."
+)
+NEED_PHOTO = "Нужно фото или пара слов о том, что сделать."
 LOOKING = "🔍 Смотрю на фото…"
 READ_FAILED = "😿 Не получилось разобрать фото. Пришли другое или собери вещь кнопками."
-NOT_FURNITURE = "😿 На фото не вижу корпусной мебели, которую могу повторить. Пришли другое или собери кнопками."
 UNDERSTOOD = "📷 Я поняла так:"
 TO_SIZES = {
     "wall": "Дальше — размеры места: ширина, высота до потолка и глубина.",
@@ -84,7 +88,6 @@ TO_SIZES = {
 }
 CANNOT_BUILD = "⚠️ Так собрать не получится: {why}. Поправь зоны или пришли другое фото."
 FORGOTTEN = "Это фото я уже не помню. Пришли его ещё раз."
-TOO_MANY = "📷 На сегодня разборов фото хватит: {count}. Завтра можно снова, а пока — собрать кнопками."
 EDIT = "✏️ Что поправить? Сначала — что это, потом зоны слева направо."
 ZONE = "Зона {number}, снизу вверх. Что поправить?"
 TIER = "Зона {zone}, ярус {tier}: {said}. Что здесь?"
@@ -102,6 +105,8 @@ READING_TIMEOUT_SECONDS = 120.0
 CAPTION_LIMIT = 1024
 CountFn = Callable[[int, str, float], Awaitable[None]]
 CallerFn = Callable[[list[float]], CallFn]  # a gateway call that adds what it cost to the list given
+# Hand a request to the engineer's way: (person, words, photo, its type, what the reading saw).
+EngineerFn = Callable[[AssistantMember, str, bytes | None, str, str], Awaitable[None]]
 MayAskFn = Callable[[AssistantMember], Awaitable[bool]]
 VERSION_FILES = ("passport.pdf", "cut.csv", "show.png", "show_open.png", "drawings.pdf", "drawing.json", "model.step")
 IMAGE_SUFFIXES = {"image/png": "png", "image/webp": "webp"}
@@ -141,11 +146,12 @@ class Pending:
     image: bytes
     image_type: str
     at: float
+    text: str = ""  # what the person wrote with the photo
 
 
 def choose_screen() -> tuple[str, InlineKeyboardMarkup]:
     buttons = [_button(f"{kind.icon} {kind.title}", "k", kind.code) for kind in kinds.KINDS.values()]
-    rows = [[_button("📷 По фото — как на картинке", "ph")], *_rows(buttons, 2), [_list()]]
+    rows = [[_button("📷 Фото или описание", "ph")], *_rows(buttons, 2), [_list()]]
     return CHOOSE, _keyboard(rows)
 
 
@@ -200,8 +206,10 @@ class PieceDesk:
         caller: CallerFn | None = None,
         count: CountFn | None = None,
         may_ask: MayAskFn | None = None,
+        to_engineer: EngineerFn | None = None,
     ) -> None:
         self._bot = bot
+        self._to_engineer = to_engineer
         self._root = root
         self._spawn = spawn
         self._caller = caller
@@ -211,7 +219,6 @@ class PieceDesk:
         self._pending: dict[int, Pending] = {}
         self._taps: dict[int, tuple[int | None, str, float]] = {}
         self._reading: set[int] = set()  # people whose photo is being read now
-        self._reads: dict[int, tuple[str, int]] = {}  # per person: the day and how many readings in it
         self._building: set[str] = set()  # projects being built now
 
     # ------------------------------------------------------------------ where a message goes
@@ -279,7 +286,7 @@ class PieceDesk:
             await self._ask(user_id, created, draft, message)
             return
         number = int(args[1]) if len(args) > 1 and args[1].isdigit() else -1
-        if code in ("pv", "rr", "ed") and number == 0:  # about a reading not yet agreed to
+        if code in ("pv", "rr", "ed", "en") and number == 0:  # about a reading not yet agreed to
             await self._on_reading(callback, member, code, args[2:])
             return
         project = self._mine(member, number)
@@ -384,10 +391,7 @@ class PieceDesk:
         wait = self._waiting.pop(user_id)
         await self._forget(user_id, wait.prompt)
         if wait.what == "photo":
-            if image is None:
-                await self._ask_photo(user_id, NEED_PHOTO)
-            else:
-                await self._from_photo(member, image, image_type)
+            await self.from_seed(member, text, image, image_type)
             return True
         project = self._mine(member, wait.project)
         if project is None or project.piece is None:
@@ -424,9 +428,15 @@ class PieceDesk:
         prompt = await send_prompt(self._bot, chat_id, SEND_PHOTO, f"{PREFIX}:new", problem)
         self._waiting[chat_id] = Waiting(-1, prompt.message_id, time.monotonic(), "photo")
 
-    def _spent_today(self, user_id: int) -> int:
-        day, used = self._reads.get(user_id, ("", 0))
-        return used if day == time.strftime("%Y-%m-%d") else 0
+    async def from_seed(self, member: AssistantMember, text: str, image: bytes | None, image_type: str) -> None:
+        """A new piece from what the person sent: a photo is read first, since furniture of boxes has its
+        own fast way; words alone, or a photo of anything else, go to the engineer."""
+        if image is not None:
+            await self._from_photo(member, image, image_type, text)
+        elif text.strip() and self._to_engineer is not None:
+            await self._to_engineer(member, text, None, image_type, "")
+        else:
+            await self._ask_photo(member.telegram_id, NEED_PHOTO)
 
     async def _read(self, member: AssistantMember, image: bytes, image_type: str) -> dict[str, Any] | None:
         """What a model sees in the photo: one call, paid, its cost counted to the person. None when the
@@ -436,7 +446,6 @@ class PieceDesk:
         costs: list[float] = []
         messages, tools = photo.request(base64.b64encode(image).decode(), image_type)
         meta = project_llm.metadata(member.telegram_id, member.role, None, "piece-photo")
-        self._reads[member.telegram_id] = (time.strftime("%Y-%m-%d"), self._spent_today(member.telegram_id) + 1)
         try:
             async with ChatActionSender.typing(chat_id=member.telegram_id, bot=self._bot):
                 answer = await self._caller(costs)(
@@ -451,14 +460,10 @@ class PieceDesk:
                 await self._count(member.telegram_id, "projects", sum(costs))
 
     async def _looked(self, member: AssistantMember, image: bytes, image_type: str) -> dict[str, Any] | None | bool:
-        """A reading, once at a time and no more than the day allows; False when it was not made."""
+        """A reading, one at a time; False when it was not made."""
         user_id = member.telegram_id
         if user_id in self._reading:
             return False  # one is under way: a second photo or tap waits for it
-        if self._spent_today(user_id) >= READS_PER_DAY:
-            again = _keyboard([[_button("🏗 Собрать кнопками", "new")], [_list()]])
-            await send_long(self._bot, user_id, TOO_MANY.format(count=READS_PER_DAY), again)
-            return False
         if self._may_ask is not None and not await self._may_ask(member):
             return False
         self._reading.add(user_id)
@@ -469,17 +474,17 @@ class PieceDesk:
             self._reading.discard(user_id)
             await self._forget(user_id, status.message_id)
 
-    async def _from_photo(self, member: AssistantMember, image: bytes, image_type: str) -> None:
+    async def _from_photo(self, member: AssistantMember, image: bytes, image_type: str, text: str = "") -> None:
         reading = await self._looked(member, image, image_type)
         if reading is False:
             return
-        await self._show_reading(member, reading if isinstance(reading, dict) else None, image, image_type)
+        await self._show_reading(member, reading if isinstance(reading, dict) else None, image, image_type, text)
 
     async def _show_reading(
-        self, member: AssistantMember, reading: dict[str, Any] | None, image: bytes, image_type: str
+        self, member: AssistantMember, reading: dict[str, Any] | None, image: bytes, image_type: str, text: str = ""
     ) -> None:
         """What was seen, said back in plain words, with the way on: to the sizes, a correction, or again.
-        Nothing is kept until the person agrees."""
+        Nothing is kept until the person agrees. What is not furniture of boxes goes to the engineer."""
         user_id = member.telegram_id
         again = _keyboard([[_button("📷 Другое фото", "ph")], [_button("🏗 Собрать кнопками", "new")], [_list()]])
         if reading is None:
@@ -489,13 +494,23 @@ class PieceDesk:
             photo.wall_of(reading, *reference(reading))
         except ValueError as exc:
             if "not furniture" in str(exc) or "nothing to build" in str(exc):
-                await send_long(self._bot, user_id, NOT_FURNITURE, again)
+                await self._elsewhere(member, reading, image, image_type, text, again)
                 return
         except (TypeError, AttributeError):
-            await send_long(self._bot, user_id, READ_FAILED, again)
+            await self._elsewhere(member, reading, image, image_type, text, again)
             return
-        self._pending[user_id] = Pending(reading, image, image_type, time.monotonic())
+        self._pending[user_id] = Pending(reading, image, image_type, time.monotonic(), text)
         await send_long(self._bot, user_id, *self._reading_screen(reading))
+
+    async def _elsewhere(
+        self, member: AssistantMember, reading: dict[str, Any], image: bytes, image_type: str, text: str,
+        again: InlineKeyboardMarkup,
+    ) -> None:  # fmt: skip
+        """Not furniture of boxes: a desk, a bed, a planter. The engineer takes it, with what was seen."""
+        if self._to_engineer is None:
+            await send_long(self._bot, member.telegram_id, READ_FAILED, again)
+            return
+        await self._to_engineer(member, text, image, image_type, str(reading.get("what") or ""))
 
     def _reading_screen(self, reading: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
         layout, _ = photo.layout_of(reading)
@@ -511,6 +526,7 @@ class PieceDesk:
         rows = [] if problem else [[_button("✅ Верно, к размерам", "pv", 0)]]
         rows += [
             [_button("✏️ Поправить", "ed", 0), _button("🔁 Посмотреть ещё раз", "rr", 0)],
+            [_button("🛠 Не то — сделать иначе", "en", 0)],
             [_button("🏗 Кнопками", "new"), _list()],
         ]
         return "\n".join(lines), _keyboard(rows)
@@ -534,6 +550,11 @@ class PieceDesk:
             )
         elif code == "ed":
             await self._edit(user_id, message, pending, rest)
+        elif code == "en" and self._to_engineer is not None:  # not furniture of boxes after all: the engineer
+            self._pending.pop(user_id, None)
+            await remove_menu(callback)
+            seen = str(pending.reading.get("what") or "")
+            await self._to_engineer(member, pending.text, pending.image, pending.image_type, seen)
         else:  # «✅ Верно»: now it is a project, with the photo kept in it
             await self._agreed(member, pending, message)
 

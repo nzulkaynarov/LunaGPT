@@ -3,7 +3,6 @@ Telegram is a fake and the CAD worker is a stand-in that answers with files; no 
 
 import asyncio
 import json
-import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -51,6 +50,9 @@ class World:
         self.bot.delete_message = AsyncMock()
         self.bot.send_message = AsyncMock(return_value=MagicMock(message_id=500))
         self.reading: Any = None  # what the scripted model answers about a photo, or an error to raise
+        # What the engineer's planner answers: a tool name and its arguments.
+        self.planned: tuple[str, dict[str, Any]] = ("advise", {"title": "Совет", "text": "Совет инженера"})
+        self.planner_saw: list[Any] = []
         self.count = AsyncMock()
         self.desk = ProjectDesk(
             self.bot, root, call=self._model, count=self.count, may_ask=AsyncMock(return_value=True)
@@ -61,6 +63,10 @@ class World:
         jobs.beat(root)
 
     async def _model(self, model: str, messages: Any, tools: Any, meta: Any, tokens: int, timeout: float) -> Any:
+        if tools[0]["function"]["name"] != "reading":
+            self.planner_saw.append(messages)
+            name, args = self.planned
+            return {"tool_calls": [{"id": "p", "function": {"name": name, "arguments": json.dumps(args)}}]}
         self.asked: Any = (model, messages, tools, meta)
         if isinstance(self.reading, Exception):
             raise self.reading
@@ -316,7 +322,7 @@ READING = {
 async def send_photo(w: World) -> tuple[str, InlineKeyboardMarkup]:
     """«➕ Новая вещь» → «📷 По фото», then a photo by reply: what Luna says she saw."""
     callback = await w.press(w.desk.library(member())[1], "➕ Новая вещь")
-    await w.press(w.screen(callback)[1], "📷 По фото — как на картинке")
+    await w.press(w.screen(callback)[1], "📷 Фото или описание")
     assert last_sent(w.bot)[0] == piece_desk.SEND_PHOTO and w.desk.in_session(OWNER)
     assert await w.desk.on_input(member(), "", b"jpeg-bytes", "image/jpeg")
     return last_sent(w.bot)
@@ -326,8 +332,8 @@ async def test_a_hall_from_a_photo_is_read_once_said_back_and_built_to_the_place
     w = world
     w.reading = READING
     callback = await w.press(w.desk.library(member())[1], "➕ Новая вещь")
-    await w.press(w.screen(callback)[1], "📷 По фото — как на картинке")
-    assert await w.desk.on_input(member(), "вот")  # words instead of a photo: asked again
+    await w.press(w.screen(callback)[1], "📷 Фото или описание")
+    assert await w.desk.on_input(member(), " ")  # neither words nor a photo: asked again
     assert last_sent(w.bot)[0] == f"{piece_desk.NEED_PHOTO}\n{piece_desk.SEND_PHOTO}"
     assert await w.desk.on_input(member(), "", b"jpeg-bytes", "image/jpeg")
     model, messages, _, meta = w.asked
@@ -339,7 +345,8 @@ async def test_a_hall_from_a_photo_is_read_once_said_back_and_built_to_the_place
     )
     assert "Не строю: зеркало" in text and text.endswith(piece_desk.TO_SIZES["wall"])
     assert titles(markup) == [
-        "✅ Верно, к размерам", "✏️ Поправить", "🔁 Посмотреть ещё раз", "🏗 Кнопками", "← Проекты",
+        "✅ Верно, к размерам", "✏️ Поправить", "🔁 Посмотреть ещё раз", "🛠 Не то — сделать иначе", "🏗 Кнопками",
+        "← Проекты",
     ]  # fmt: skip
     assert store.projects(w.root) == []  # nothing is kept until the person agrees
 
@@ -409,16 +416,6 @@ async def test_a_piece_from_a_photo_is_measured_itself_not_to_the_ceiling(world:
     assert w.built[-1].facts[0] == "800 × 1000 × 450 мм, 1 зона по ширине" and "Ящиков 6" in w.built[-1].facts
 
 
-async def test_a_photo_is_read_no_more_than_the_day_allows(world: World) -> None:
-    w = world
-    w.reading = READING
-    w.desk.pieces._reads[OWNER] = (time.strftime("%Y-%m-%d"), piece_desk.READS_PER_DAY)
-    w.asked = None
-    await w.desk.pieces._ask_photo(OWNER)
-    assert await w.desk.on_input(member(), "", b"jpeg", "image/jpeg")
-    assert last_sent(w.bot)[0].startswith("📷 На сегодня разборов фото хватит") and w.asked is None
-
-
 async def test_a_second_tap_does_not_do_the_work_twice(world: World) -> None:
     w = world
     callback = await w.press(w.desk.library(member())[1], "➕ Новая вещь")
@@ -449,25 +446,30 @@ async def test_a_button_pressed_elsewhere_stops_waiting_for_a_typed_answer(world
     assert w.bot.delete_message.await_count >= 1  # and its prompt left the chat
 
 
-async def test_a_malformed_reading_says_it_could_not_read_and_keeps_nothing(world: World) -> None:
+async def test_a_malformed_reading_goes_to_the_engineer_with_the_photo(world: World) -> None:
     w = world
     w.reading = {**READING, "columns": "две зоны", "colors": "бежевый"}
     text, markup = await send_photo(w)
-    assert text == piece_desk.NOT_FURNITURE and store.projects(w.root) == []
+    assert text == "Совет инженера" and store.projects(w.root) == []  # advice leaves no project behind
+    assert w.planner_saw[-1][1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg")
     w.reading = {**READING, "columns": [{"width_share": [1], "tiers": [{"part": "drawers", "height_share": "x"}]}]}
     text, _ = await send_photo(w)
     assert text.startswith(piece_desk.UNDERSTOOD)  # odd numbers are taken as even shares, not a crash
 
 
-async def test_a_photo_that_cannot_be_read_or_is_not_furniture_says_so_with_a_way_on(world: World) -> None:
+async def test_a_photo_that_cannot_be_read_says_so_and_one_of_no_boxes_goes_to_the_engineer(world: World) -> None:
     import httpx
 
     w = world
-    for reading, said in ((httpx.ConnectError("down"), piece_desk.READ_FAILED),
-                          ({**READING, "is_furniture": False}, piece_desk.NOT_FURNITURE)):  # fmt: skip
-        w.reading = reading
-        await w.desk.pieces._ask_photo(OWNER)
-        assert await w.desk.on_input(member(), "", b"jpeg", "image/jpeg")
-        text, markup = last_sent(w.bot)
-        assert text == said and titles(markup) == ["📷 Другое фото", "🏗 Собрать кнопками", "← Проекты"]
-    assert store.projects(w.root) == []  # nothing is kept from a photo that was not read
+    w.reading = httpx.ConnectError("down")
+    await w.desk.pieces._ask_photo(OWNER)
+    assert await w.desk.on_input(member(), "", b"jpeg", "image/jpeg")
+    text, markup = last_sent(w.bot)
+    assert text == piece_desk.READ_FAILED and titles(markup) == ["📷 Другое фото", "🏗 Собрать кнопками", "← Проекты"]
+    assert w.planner_saw == []
+    w.reading = {**READING, "is_furniture": False, "what": "письменный стол"}
+    await w.desk.pieces._ask_photo(OWNER)
+    assert await w.desk.on_input(member(), "хочу такой", b"jpeg", "image/jpeg")
+    opening = w.planner_saw[-1][1]["content"][1]["text"]
+    assert "хочу такой" in opening and "письменный стол" in opening  # the words and what was seen go along
+    assert store.projects(w.root) == []  # nothing is kept from a photo that was not agreed on
