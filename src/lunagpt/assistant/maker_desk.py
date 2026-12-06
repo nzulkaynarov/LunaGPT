@@ -54,6 +54,7 @@ WAIT_IDLE_SECONDS = 30 * 60  # a question left unanswered this long: the next me
 TAP_REPEAT_SECONDS = 3.0
 MAX_OPTIONS = 4
 CAPTION_LIMIT = 1024
+UNMET_CHARS = 240
 SIZE_LIMITS = (20.0, 12000.0)  # mm: a planter's wall to a wall of furniture
 VERSION_FILES = (
     "passport.pdf", "cut.csv", "show.png", "show_open.png", "drawings.pdf", "look_1.png", "look_2.png", "look_3.png",
@@ -156,6 +157,11 @@ PLANNER_PROMPT = """Ты Luna, домашний помощник, сейчас �
 - Размеры переводи в миллиметры. Ширина — слева направо, глубина — спереди назад, высота — от пола.
 
 План:
+- Строй то, что просят, целиком: обе стороны проходной кухни, все стены, весь гарнитур, все вещи комплекта. \
+Не урезай задачу, не предлагай «начать с части» и не откладывай остальное «на потом»: инженер строит и \
+большие вещи. В not_included — только то, что не чертят и не пилят (техника, мойка, электрика, обивка).
+- Габариты плана — общие, всего, что строишь: у проходной кухни ширина — длина рядов, глубина — от стены \
+до стены.
 - what — что будет построено, а не что на фото; если отличается от фото, скажи чем.
 - points — то, по чему примут модель, кроме габаритов: сколько ящиков и где, высота сиденья, место для \
 коленей, шаг реек, форма ножек, цвет. Каждый пункт должен проверяться замером на модели или на картинке. \
@@ -287,6 +293,9 @@ def report_lines(report: dict[str, Any]) -> list[str]:
     elif total:
         lines.append(f"⚠️ Подтверждено {met} из {total}. Не подтверждено:")
         lines += [f"• {miss['point']}" for miss in report.get("missed", [])[:4]]
+    if report.get("unmet"):  # what the engineer itself says it could not do: told, never hidden
+        said = str(report["unmet"])
+        lines.append("Инженер: " + (said if len(said) <= UNMET_CHARS else said[:UNMET_CHARS].rstrip() + "…"))
     if report.get("fit_for"):
         lines.append(f"Годится: {report['fit_for']}")
     if report.get("not_fit_for"):

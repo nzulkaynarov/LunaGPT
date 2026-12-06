@@ -281,3 +281,16 @@ async def test_the_library_opens_an_engineer_project_where_it_stands(world: Worl
     library = w.desk.library(member())[1]
     callback = await w.press(library, "Письменный стол")
     assert callback.message.edit_text.call_args.args[0].startswith("📋 План: Письменный стол")
+
+
+def test_the_planner_is_told_to_build_what_is_asked_whole() -> None:
+    prompt = maker_desk.PLANNER_PROMPT
+    for rule in ("целиком: обе стороны проходной кухни", "Не урезай задачу", "не предлагай «начать с части»",
+                 "Размеров на фото нет", "Один вопрос за раз", "Текстуру, фактуру и блеск"):  # fmt: skip
+        assert rule in prompt, rule
+
+
+def test_what_the_engineer_could_not_do_is_said_under_the_final() -> None:
+    lines = maker_desk.report_lines({"met": 5, "total": 5, "unmet": "Ручек на верхних шкафах нет. " * 20})
+    said = next(line for line in lines if line.startswith("Инженер: "))
+    assert said.endswith("…") and len(said) <= len("Инженер: ") + maker_desk.UNMET_CHARS + 1

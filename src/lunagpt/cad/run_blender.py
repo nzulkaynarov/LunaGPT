@@ -175,7 +175,9 @@ def main() -> None:
     centre = (low + high) / 2
     radius = max((high - low).length / 2, 0.01)
 
-    bpy.ops.mesh.primitive_plane_add(size=max(radius * 40, 10), location=(centre.x, centre.y, low.z))
+    # The floor is where the model says it is, z=0: a shelf hung at 1.4 m is shown on the wall, not lying
+    # on the floor, as it was when the floor went under the model's lowest point.
+    bpy.ops.mesh.primitive_plane_add(size=max(radius * 40, 10), location=(centre.x, centre.y, min(low.z, 0.0)))
     floor = bpy.context.object
     floor.data.materials.append(surface("floor", [0.62, 0.62, 0.62], 0.9))
     bpy.ops.object.light_add(type="SUN", rotation=(math.radians(50), 0, math.radians(-35)))

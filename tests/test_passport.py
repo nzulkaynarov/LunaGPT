@@ -171,3 +171,14 @@ def test_the_steps_follow_what_the_piece_is_made_of() -> None:
     assert any("петли" in s for s in told) and any("ручки" in s for s in told) and "к стене" in told[-1]
     drawers = Carcass(title="Комод", width=800, height=900, depth=450, drawers=4)
     assert any("направляющие" in s for s in carcass.assembly(carcass.boards(drawers), 900))
+
+
+def test_views_too_big_to_stand_four_in_a_row_leave_out_the_last_rather_than_the_passport(tmp_path: Path) -> None:
+    width = [{"a": [0, 0], "b": [6000, 0], "side": "below", "row": 0, "value": 6000.0}]
+    looks = ("front", "back", "top", "left")
+    rows = [view(look, (6000, 2100), f"Ряд {n}", width) for n, look in enumerate(looks, start=1)]
+    wide = {**DRAWING, "sheets": [{"title": "Общий вид", "views": rows}]}
+    pages = passport.album(tmp_path / "passport.pdf", wide, passport.Info(title="Кухня"), None)
+    assert [page["title"] for page in pages] == ["Размеры и что внутри", "Детали для распила"]
+    sizes = pages_of(tmp_path / "passport.pdf")[0]
+    assert "Ряд 1" in sizes and "Ряд 4" not in sizes  # the first views stay, the last ones go
