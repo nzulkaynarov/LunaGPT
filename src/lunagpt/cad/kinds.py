@@ -30,7 +30,13 @@ FRONTS = {
     "blue": ("серо-голубой", (0.55, 0.62, 0.68)),
 }
 HOLDS = {"books": "📚 Книги", "dishes": "🍽 Посуда", "things": "🧺 Вещи", "clothes": "👕 Бельё"}
-LIMITS = {"width": (200.0, 3000.0), "height": (200.0, 2800.0), "depth": (150.0, 900.0)}
+HANDLES = {"bar": "Скобы", "knob": "Круглые", "none": "Без ручек"}
+PANELS = {"flat": "Гладкие", "frame": "С рамкой"}
+Limits = dict[str, tuple[float, float]]
+LIMITS: Limits = {"width": (200.0, 3000.0), "height": (200.0, 2800.0), "depth": (150.0, 900.0)}
+WALL_LIMITS: Limits = {"width": (500.0, 6000.0), "height": (1800.0, 3200.0), "depth": (250.0, 700.0)}
+PIECE_LIMITS: Limits = {"width": (300.0, 3000.0), "height": (300.0, 2800.0), "depth": (250.0, 700.0)}
+STYLE = ("handle", "panel")  # how the fronts look: asked only when a person comes back to change it
 
 
 @dataclass(frozen=True)
@@ -45,7 +51,9 @@ class Kind:
     steps: tuple[str, ...]  # the questions after the sizes, in order
     shelves: tuple[int, ...] = (2, 3, 4, 5)
     width: int = 800  # what the first screen suggests
-    hint: str = ""  # one line under the kind's first question
+    hint: str = ""  # one line under the kind's height question
+    limits: Limits = field(default_factory=lambda: LIMITS)
+    later: tuple[str, ...] = STYLE  # questions not asked on the way, only offered to change afterwards
 
 
 KINDS: dict[str, Kind] = {
@@ -60,6 +68,7 @@ KINDS: dict[str, Kind] = {
             "rack", "Стеллаж", "📚", {"shelves": 4, "holds": "books"},
             (600, 800, 900, 1200), (1200, 1800, 2000), (250, 300, 350, 400),
             ("sections", "shelves", "holds", "body"),
+            later=(),
         ),
         Kind(
             "chest", "Комод", "🗄", {"drawers": 3, "plinth": 60.0},
@@ -88,15 +97,52 @@ KINDS: dict[str, Kind] = {
     )
 }  # fmt: skip
 
-# A wall read from a photo: what it is made of comes from the photo, so only the place's sizes are asked.
+# Furniture read from a photo: what it is made of comes from the photo, so only sizes are asked, and
+# which sizes depends on what it is. A wall and a kitchen are measured to the ceiling; a piece on its own
+# is measured itself, with the sizes its kind suggests. The look may be changed afterwards.
+PHOTO_LOOK = ("body", "fronts", *STYLE)
 PHOTO = Kind(
-    "photo", "По фото", "📷", {}, (1800, 2000, 2400, 2600, 3000), (2500, 2600, 2700, 2800), (350, 400, 450, 500, 600),
-    (), width=2400, hint="До потолка: верхние шкафы встанут под него.",
-)  # fmt: skip
+    "photo",
+    "По фото",
+    "📷",
+    {},
+    (1800, 2000, 2400, 2600, 3000),
+    (2500, 2600, 2700, 2800),
+    (350, 400, 450, 500, 600),
+    (),
+    width=2400,
+    hint="До потолка: верхние шкафы встанут под него.",
+    limits=WALL_LIMITS,
+    later=PHOTO_LOOK,
+)
+PHOTO_KINDS: dict[str, Kind] = {
+    "photo": PHOTO,
+    "photo-kitchen": Kind(
+        "photo-kitchen", "По фото", "📷", {}, (1800, 2400, 3000, 3600), (2500, 2600, 2700, 2800), (560, 600, 650),
+        (), width=2400, hint="До потолка. Столешница встанет на 860 мм, верхние шкафы — над ней.",
+        limits=WALL_LIMITS, later=PHOTO_LOOK,
+    ),
+    **{
+        f"photo-{code}": Kind(
+            f"photo-{code}", "По фото", "📷", {}, kind.widths, kind.heights, kind.depths, (), width=kind.width,
+            hint="Высота самой вещи, от пола до верха.", limits=PIECE_LIMITS, later=PHOTO_LOOK,
+        )
+        for code, kind in KINDS.items() if code in ("chest", "stand", "rack", "robe", "cab")
+    },
+}  # fmt: skip
+
+
+def photo_kind(layout: str, piece: str) -> str:
+    """The kind whose sizes are asked for furniture read from a photo."""
+    return "photo-kitchen" if layout == "kitchen" else f"photo-{piece}" if layout == "piece" else "photo"
+
+
+def is_photo(code: str) -> bool:
+    return code in PHOTO_KINDS
 
 
 def kind_of(code: str) -> Kind:
-    return PHOTO if code == PHOTO.code else KINDS[code]
+    return PHOTO_KINDS[code] if code in PHOTO_KINDS else KINDS[code]
 
 
 # What a person may come back to change, and the questions that belong to it.
@@ -104,6 +150,7 @@ CHANGES: dict[str, tuple[str, tuple[str, ...]]] = {
     "size": ("📏 Размеры", ("width", "height", "depth")),
     "inside": ("🗂 Внутри", ("sections", "shelves", "hat", "drawers", "doors", "holds")),
     "color": ("🎨 Цвета", ("body", "fronts")),
+    "style": ("🚪 Ручки и фасады", STYLE),
 }
 
 
@@ -134,8 +181,9 @@ class Draft:
 def start(code: str) -> Draft:
     kind = kind_of(code)
     settings = {"title": kind.title, **kind.base}
-    settings.setdefault("holds", "things")
-    _paint(settings, "body", "white")
+    if not is_photo(code):  # a photo's colours come from the photo until a person picks others
+        settings.setdefault("holds", "things")
+        _paint(settings, "body", "white")
     return Draft(code, settings)
 
 
@@ -184,6 +232,10 @@ def question(draft: Draft) -> Question:
     if step == "fronts":
         options = [("Как корпус", "same"), *((name.capitalize(), code) for code, (name, _) in FRONTS.items())]
         return Question("🎨 Цвет фасадов?", options, 3)
+    if step == "handle":
+        return Question("🔘 Какие ручки?", [(label, code) for code, label in HANDLES.items()], 3)
+    if step == "panel":
+        return Question("🚪 Какие фасады?", [(label, code) for code, label in PANELS.items()])
     raise ValueError(f"no question at step {step!r}")
 
 
@@ -202,7 +254,7 @@ def _paint(settings: dict[str, Any], which: str, code: str) -> None:
         settings["door_material"], settings["door_color"] = f"ЛДСП 16 мм, {name}", color
 
 
-def number(text: str, step: str) -> float:
+def number(text: str, step: str, limits: Limits = LIMITS) -> float:
     """A size typed by a person: «900», «90 см», «0,9 м». Raises ValueError with what to type instead."""
     cleaned = text.strip().lower().replace(",", ".").replace(" ", "")
     scale = 1.0
@@ -214,7 +266,7 @@ def number(text: str, step: str) -> float:
         value = float(cleaned) * scale
     except ValueError:
         raise ValueError("Нужно число в миллиметрах, например 900.") from None
-    low, high = LIMITS[step]
+    low, high = limits[step]
     if not low <= value <= high:
         raise ValueError(f"Нужно от {low:g} до {high:g} мм.")
     return round(value)
@@ -224,7 +276,7 @@ def answer(draft: Draft, value: str) -> None:
     """Take an answer to the current question and move on. Raises ValueError for one that cannot be."""
     step, settings = current(draft), draft.settings
     if step in ("width", "height", "depth"):
-        size = number(value, step)
+        size = number(value, step, kind_of(draft.kind).limits)
         if step == "height" and settings.get("worktop"):
             size -= float(settings["worktop"])  # the body stands under the worktop
         settings[step] = size
@@ -240,19 +292,32 @@ def answer(draft: Draft, value: str) -> None:
         if value not in (FRONTS if step == "fronts" else BODY) and value != "same":
             raise ValueError("Такого цвета нет в списке.")
         _paint(settings, step, value)
+    elif step == "handle":
+        if value not in HANDLES:
+            raise ValueError("Таких ручек нет в списке.")
+        settings["handle"] = value
+    elif step == "panel":
+        if value not in PANELS:
+            raise ValueError("Таких фасадов нет в списке.")
+        settings["fronts"] = value
     draft.step += 1
 
 
 def revisit(draft: Draft, change: str) -> None:
     """Go back to change one group of answers; after them the piece is built again."""
     wanted = CHANGES[change][1]
-    draft.asked = tuple(step for step in ("width", "height", "depth", *kind_of(draft.kind).steps) if step in wanted)
+    draft.asked = tuple(step for step in _all(draft) if step in wanted)
     draft.step, draft.back = 0, True
+
+
+def _all(draft: Draft) -> tuple[str, ...]:
+    kind = kind_of(draft.kind)
+    return ("width", "height", "depth", *kind.steps, *kind.later)
 
 
 def changes(draft: Draft) -> list[tuple[str, str]]:
     """The groups a person may return to for this kind: label and code."""
-    have = ("width", "height", "depth", *kind_of(draft.kind).steps)
+    have = _all(draft)
     return [(label, code) for code, (label, wanted) in CHANGES.items() if any(step in have for step in wanted)]
 
 

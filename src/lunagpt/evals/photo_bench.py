@@ -52,7 +52,9 @@ class Case:
     bench: bool | None = None
     handle: str | None = None
     fronts: str | None = None
-    place: tuple[float, float, float] = (2400.0, 2600.0, 450.0)  # the sizes a person would give for it
+    place: tuple[float, float, float] = (2400.0, 2600.0, 450.0)  # the place measured: wall, to the ceiling
+    own: tuple[float, float, float] | None = None  # the piece itself measured, when it is read as a piece
+    layout: str | None = None  # how it must be read: wall, kitchen or piece; None takes either
     top: Span | None = None  # how high the built piece may stand, mm: a chest is not built to the ceiling
     counter: bool = False  # a kitchen: a worktop at working height, 850–910 mm (ГОСТ Р 50782 practice)
     note: str = ""
@@ -67,43 +69,54 @@ ROBE = _set("hanging", "tall_cabinet")
 CASES: dict[str, Case] = {
     case.photo: case
     for case in (
-        Case("hall-owner", zones=(2, 3), parts=_set("base_cabinet", "niche", "wall_cabinet"), doors=(6, 10),
+        Case("hall-owner", zones=(2, 3), layout="wall",
+             parts=_set("base_cabinet", "niche", "wall_cabinet"), doors=(6, 10),
              hooks=(3, 6), bench=True, handle="knob", fronts="frame",
              note="bench over a cabinet, mirror niche on the left, slatted niche with 4 hooks, wall cabinets above"),
-        Case("hall-red-cubbies", zones=(1, 3), place=(1000.0, 2600.0, 400.0), only=HALL, doors=(0, 0),
+        Case("hall-red-cubbies", zones=(1, 3), layout="wall", place=(1000.0, 2600.0, 400.0), only=HALL, doors=(0, 0),
              hooks=(2, 4), bench=True, note="wall shelf with 3 cubbies and 3 hooks; a bench with basket cubbies"),
-        Case("hall-log-hooks", zones=(1, 2), place=(1600.0, 2600.0, 400.0), only=_set("niche", "open"),
+        Case("hall-log-hooks", zones=(1, 2), layout="wall", place=(1600.0, 2600.0, 400.0), only=_set("niche", "open"),
              doors=(0, 0), hooks=(3, 7), bench=True, note="a row of hooks on a plank wall over a log bench"),
-        Case("chest-white-6", zones=(1, 2), place=(800.0, 2600.0, 480.0), top=(1000, 1250),
+        Case("chest-white-6", zones=(1, 2), place=(800.0, 2600.0, 480.0), own=(800.0, 1230.0, 480.0), layout="piece",
+             top=(1000, 1250),
              parts=_set("drawers"), only=_set("drawers"), drawers=(5, 6), doors=(0, 0), handle="none",
              note="2 small drawers over 4 wide ones, no handles"),
-        Case("chest-wide-double", zones=(2, 4), place=(1600.0, 2600.0, 480.0), top=(1000, 1250),
+        Case("chest-wide-double", zones=(2, 4), place=(1600.0, 2600.0, 480.0), own=(1600.0, 1230.0, 480.0),
+             layout="piece", top=(1000, 1250),
              parts=_set("drawers"), only=_set("drawers"), drawers=(10, 12), doors=(0, 0), handle="none",
              note="two chests side by side, each 2 small over 4 wide"),
-        Case("cubes-white", zones=(1, 4), place=(1470.0, 2600.0, 390.0), top=(700, 800), only=HALL,
+        Case("cubes-white", zones=(1, 4), place=(1470.0, 2600.0, 390.0), own=(1470.0, 770.0, 390.0), layout="piece",
+             top=(700, 800), only=HALL,
              doors=(0, 0), note="a 4 x 2 cube shelf, all open"),
-        Case("builtin-bookcase-doors", zones=(2, 3), parts=_set("base_cabinet", "open_shelves"), doors=(3, 6),
+        Case("builtin-bookcase-doors", zones=(2, 3), layout="wall",
+             parts=_set("base_cabinet", "open_shelves"), doors=(3, 6),
              drawers=(0, 0), handle="bar", note="built-in: base cabinets with doors, open shelves above"),
-        Case("builtin-bookcase-tall", zones=(3, 4), parts=_set("open_shelves", "base_cabinet"), doors=(2, 2),
+        Case("builtin-bookcase-tall", zones=(3, 4), layout="wall",
+             parts=_set("open_shelves", "base_cabinet"), doors=(2, 2),
              drawers=(0, 0), note="4 tall open columns, one with a 2-door cabinet at the bottom"),
-        Case("kitchen-cream", zones=(2, 9), place=(3000.0, 2600.0, 600.0),
+        Case("kitchen-cream", zones=(2, 9), layout="kitchen", place=(3000.0, 2600.0, 600.0),
              parts=_set("wall_cabinet", "base_cabinet"), fronts="frame", counter=True,
              note="corner kitchen, raised-panel fronts, some glass upper doors"),
-        Case("kitchen-varde", zones=(2, 3), place=(1800.0, 2600.0, 600.0), parts=_set("drawers", "wall_cabinet"),
+        Case("kitchen-varde", zones=(2, 3), layout="kitchen", place=(1800.0, 2600.0, 600.0),
+             parts=_set("drawers", "wall_cabinet"),
              drawers=(3, 3), counter=True,
              note="tall cabinet, wall cabinet with 2 flaps, base with 3 drawers, sink base"),
-        Case("tv-besta-white", zones=(2, 5), place=(2400.0, 2600.0, 420.0), top=(1100, 1350),
+        Case("tv-besta-white", zones=(2, 5), place=(2400.0, 2600.0, 420.0), own=(2400.0, 1300.0, 420.0),
+             layout="piece", top=(1100, 1350),
              parts=_set("drawers"), drawers=(2, 2), handle="none",
              note="low bench: door, 2 drawers, door; a cabinet with a glass top door on the left"),
-        Case("tv-hemnes", zones=(1, 2), place=(1250.0, 2600.0, 470.0), top=(500, 650),
+        Case("tv-hemnes", zones=(1, 2), place=(1250.0, 2600.0, 470.0), own=(1250.0, 570.0, 470.0), layout="piece",
+             top=(500, 650),
              parts=_set("drawers", "open_shelves"), drawers=(2, 2), doors=(0, 0), handle="knob",
              note="2 open shelves over 2 drawers, knobs"),
-        Case("wardrobe-3doors", zones=(1, 3), place=(1500.0, 2600.0, 580.0), top=(2000, 2590), only=ROBE,
+        Case("wardrobe-3doors", zones=(1, 3), place=(1500.0, 2600.0, 580.0), own=(1500.0, 2360.0, 580.0),
+             top=(2000, 2590), only=ROBE,
              doors=(3, 3), drawers=(0, 0), handle="bar", note="3-door wardrobe, bar handles"),
         Case("wardrobe-builtin-6", zones=(1, 9), only=ROBE, doors=(6, 10), drawers=(0, 0),
              note="built-in corner wardrobe, 6 + 2 doors"),
-        Case("wardrobe-open-inside", zones=(1, 3), place=(1500.0, 2600.0, 600.0), only=ROBE, doors=(2, 3),
-             handle="bar", note="wardrobe with a door open: hanging rail and shoe shelves"),
+        Case("wardrobe-open-inside", zones=(1, 3), place=(1500.0, 2600.0, 600.0), own=(1500.0, 2360.0, 600.0),
+             only=ROBE, doors=(3, 5),
+             handle="bar", note="wardrobe with a door open: hanging rail and shoe shelves; doors run off the frame"),
         Case("no-corridor", furniture=False, note="an empty corridor"),
         Case("no-door", furniture=False, note="an entrance door"),
         Case("no-table", furniture=False, note="a coffee table: furniture, but not a carcass to repeat"),
@@ -135,7 +148,10 @@ def check(case: Case, reading: dict[str, Any] | None) -> tuple[list[str], str]:
     if reading is None:
         return ["нет ответа"], "—"
     try:
-        built = photo.wall_of(reading, *case.place)
+        sizes = case.place
+        if photo.layout_of(reading)[0] == "piece":
+            sizes = case.own or case.place  # a piece is measured itself, as the chat asks
+        built = photo.wall_of(reading, *sizes)
     except ValueError as exc:
         if "not furniture" not in str(exc) and "nothing to build" not in str(exc):
             return ["не собирается" if case.furniture else "увидела мебель"], f"ошибка: {type(exc).__name__}"
@@ -150,6 +166,8 @@ def _failed(case: Case, built: Wall) -> list[str]:
     tiers = [tier for column in built.columns for tier in column.tiers]
     parts = {tier.part for tier in tiers}
     failed = _within("зон", len(built.columns), case.zones)
+    if case.layout is not None and built.layout != case.layout:
+        failed.append(f"это {built.layout}, нужно {case.layout}")
     seen = parts | ({"open_shelves"} if "niche" in parts else set())  # an empty niche is an open shelf
     failed += [f"нет «{part}»" for part in sorted(case.parts - seen)]
     if case.only:

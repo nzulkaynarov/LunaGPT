@@ -3,6 +3,7 @@ Telegram is a fake and the CAD worker is a stand-in that answers with files; no 
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -60,7 +61,7 @@ class World:
         jobs.beat(root)
 
     async def _model(self, model: str, messages: Any, tools: Any, meta: Any, tokens: int, timeout: float) -> Any:
-        self.asked = (model, messages, tools, meta)
+        self.asked: Any = (model, messages, tools, meta)
         if isinstance(self.reading, Exception):
             raise self.reading
         return {"tool_calls": [{"id": "r", "function": {"name": "reading", "arguments": json.dumps(self.reading)}}]}
@@ -247,7 +248,7 @@ async def test_a_build_that_fails_says_so_with_a_way_on(world: World) -> None:
     w.fail = True
     await walk(w, "🍳 Кухонная тумба", "600", "860", "560", "3", "Белый", "Олива")
     text, markup = last_sent(w.bot)
-    assert text.startswith("😿 Собрать не получилось: модель не собралась") and "🔁 Собрать" in titles(markup)
+    assert text.startswith("😿 Собрать не получилось: чертёж не построился") and "🔁 Собрать" in titles(markup)
     spec = Carcass(**w.project().piece["settings"])  # type: ignore[index]
     assert spec.height == 822 and spec.worktop == 38  # the height asked was to the worktop's top
 
@@ -311,12 +312,20 @@ READING = {
 }  # fmt: skip
 
 
+async def send_photo(w: World) -> tuple[str, InlineKeyboardMarkup]:
+    """«➕ Новая вещь» → «📷 По фото», then a photo by reply: what Luna says she saw."""
+    callback = await w.press(w.desk.library(member())[1], "➕ Новая вещь")
+    await w.press(w.screen(callback)[1], "📷 По фото — как на картинке")
+    assert last_sent(w.bot)[0] == piece_desk.SEND_PHOTO and w.desk.in_session(OWNER)
+    assert await w.desk.on_input(member(), "", b"jpeg-bytes", "image/jpeg")
+    return last_sent(w.bot)
+
+
 async def test_a_hall_from_a_photo_is_read_once_said_back_and_built_to_the_place(world: World) -> None:
     w = world
     w.reading = READING
     callback = await w.press(w.desk.library(member())[1], "➕ Новая вещь")
     await w.press(w.screen(callback)[1], "📷 По фото — как на картинке")
-    assert last_sent(w.bot)[0] == piece_desk.SEND_PHOTO and w.desk.in_session(OWNER)
     assert await w.desk.on_input(member(), "вот")  # words instead of a photo: asked again
     assert last_sent(w.bot)[0] == f"{piece_desk.NEED_PHOTO}\n{piece_desk.SEND_PHOTO}"
     assert await w.desk.on_input(member(), "", b"jpeg-bytes", "image/jpeg")
@@ -324,13 +333,18 @@ async def test_a_hall_from_a_photo_is_read_once_said_back_and_built_to_the_place
     assert model == "luna-smart" and "feature:piece-photo" in meta["tags"]
     assert messages[0]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     text, markup = last_sent(w.bot)
-    assert text.startswith("📷 Я поняла так:\n1. Снизу вверх: открыто → открытая ниша (рейки, крючков 3)")
-    assert "Не строю: зеркало" in text and text.endswith(piece_desk.TO_SIZES)
-    assert titles(markup) == ["✅ Верно, к размерам", "🔁 Посмотреть ещё раз", "🏗 Кнопками", "← Проекты"]
-    project = w.project()
-    assert project.title == "Прихожая со скамьёй" and project.photos == ["refs/01.jpg"]
+    assert text.startswith(
+        "📷 Я поняла так:\nВо всю стену, до потолка\n1. Снизу вверх: открыто → открытая ниша (рейки, крючков 3)"
+    )
+    assert "Не строю: зеркало" in text and text.endswith(piece_desk.TO_SIZES["wall"])
+    assert titles(markup) == [
+        "✅ Верно, к размерам", "✏️ Поправить", "🔁 Посмотреть ещё раз", "🏗 Кнопками", "← Проекты",
+    ]  # fmt: skip
+    assert store.projects(w.root) == []  # nothing is kept until the person agrees
 
     callback = await w.press(markup, "✅ Верно, к размерам")
+    project = w.project()
+    assert project.title == "Прихожая со скамьёй" and project.photos == ["refs/01.jpg"]
     text, sizes = w.screen(callback)
     assert text.startswith("📷 Прихожая со скамьёй · 1 из 3") and "📏 Ширина, мм?" in text
     for answer in ("2400", "2600", "450"):
@@ -341,10 +355,107 @@ async def test_a_hall_from_a_photo_is_read_once_said_back_and_built_to_the_place
     assert caption.startswith("📷 Прихожая со скамьёй\n2400 × 2590 × 450 мм, 2 зоны по ширине")
     assert "⚠️ Верхние шкафы вешают на монтажную шину" in caption and titles(markup)[0] == "✅ Делаем"
 
-    w.reading = {**READING, "what": "прихожая"}  # read again: the same photo, kept in the project
+    # The look of a piece from a photo may be changed like any other's.
     await w.press(markup, "✏️ Изменить", caption=caption)
     card_text, card = last_sent(w.bot)
-    assert card_text == "✏️ Что поменять в «Прихожая со скамьёй»?" and titles(card) == ["📏 Размеры", "← Проекты"]
+    assert card_text == "✏️ Что поменять в «Прихожая со скамьёй»?"
+    assert titles(card) == ["📏 Размеры", "🎨 Цвета", "🚪 Ручки и фасады", "← Проекты"]
+    callback = await w.press(card, "🚪 Ручки и фасады")
+    callback = await w.press(w.screen(callback)[1], "Скобы")
+    await w.press(w.screen(callback)[1], "Гладкие")
+    assert len(w.built) == 2 and "'Верхний шкаф 1 ручка 1'" in w.built[-1].script
+    assert w.built[-1].facts[-1] != "Фасады с рамкой"
+
+
+async def test_a_reading_is_corrected_with_buttons_before_anything_is_built(world: World) -> None:
+    w = world
+    w.reading = READING
+    text, markup = await send_photo(w)
+    callback = await w.press(markup, "✏️ Поправить")
+    text, edit = w.screen(callback)
+    assert text.startswith(piece_desk.EDIT) and titles(edit)[:3] == ["✓ Стена до потолка", "Кухня", "Отдельная вещь"]
+    callback = await w.press(edit, "Зона 2")
+    text, zone = w.screen(callback)
+    assert text == "Зона 2, снизу вверх. Что поправить?" and titles(zone)[0] == "1. тумба, дверей 2"
+    callback = await w.press(zone, "1. тумба, дверей 2")
+    callback = await w.press(w.screen(callback)[1], "🗄 Ящики")
+    text, counts = w.screen(callback)
+    assert text == "🗄 Сколько ящиков?"
+    callback = await w.press(counts, "3")
+    assert titles(w.screen(callback)[1])[0] == "1. ящики, ящиков 3"
+    callback = await w.press(w.screen(callback)[1], "← Назад")
+    callback = await w.press(w.screen(callback)[1], "✅ Готово")
+    text, markup = w.screen(callback)
+    assert "2. Снизу вверх: ящики (ящиков 3)" in text and w.asked  # said back as corrected, not read again
+    await w.press(markup, "✅ Верно, к размерам")
+    assert w.project().piece["reading"]["columns"][1]["tiers"][0]["part"] == "drawers"  # type: ignore[index]
+
+
+async def test_a_piece_from_a_photo_is_measured_itself_not_to_the_ceiling(world: World) -> None:
+    w = world
+    w.reading = {
+        **READING, "what": "комод", "layout": "piece", "piece": "chest", "bench_seat": False,
+        "columns": [{"width_share": 1, "tiers": [{"part": "drawers", "height_share": 1, "drawers": 6}]}],
+    }  # fmt: skip
+    text, markup = await send_photo(w)
+    assert "Отдельная вещь" in text and text.endswith(piece_desk.TO_SIZES["piece"])
+    callback = await w.press(markup, "✅ Верно, к размерам")
+    callback = await w.press(w.screen(callback)[1], "800")
+    text, heights = w.screen(callback)
+    assert "Высота самой вещи" in text and titles(heights)[:3] == ["750", "850", "1000"]  # a chest's heights
+    callback = await w.press(heights, "1000")
+    await w.press(w.screen(callback)[1], "450")
+    assert w.built[-1].facts[0] == "800 × 1000 × 450 мм, 1 зона по ширине" and "Ящиков 6" in w.built[-1].facts
+
+
+async def test_a_photo_is_read_no_more_than_the_day_allows(world: World) -> None:
+    w = world
+    w.reading = READING
+    w.desk.pieces._reads[OWNER] = (time.strftime("%Y-%m-%d"), piece_desk.READS_PER_DAY)
+    w.asked = None
+    await w.desk.pieces._ask_photo(OWNER)
+    assert await w.desk.on_input(member(), "", b"jpeg", "image/jpeg")
+    assert last_sent(w.bot)[0].startswith("📷 На сегодня разборов фото хватит") and w.asked is None
+
+
+async def test_a_second_tap_does_not_do_the_work_twice(world: World) -> None:
+    w = world
+    callback = await w.press(w.desk.library(member())[1], "➕ Новая вещь")
+    menu = w.screen(callback)[1]
+    await w.press(menu, "🗄 Комод")
+    await w.press(menu, "🗄 Комод")  # a double tap: one project
+    assert len(store.projects(w.root)) == 1
+    w.desk.pieces._taps.clear()
+    callback = await walk(w, "🗄 Комод")
+    widths = w.screen(callback)[1]
+    callback = await w.press(widths, "800")
+    w.desk.pieces._taps.clear()  # a late tap on the answered question...
+    late = await w.press(widths, "900")
+    text, _ = w.screen(late)
+    assert "📏 Высота, мм?" in text  # ...shows the question now and answers nothing
+    project = max(store.projects(w.root), key=lambda p: p.number)
+    assert project.piece["settings"]["width"] == 800 and project.piece["step"] == 1  # type: ignore[index]
+
+
+async def test_a_button_pressed_elsewhere_stops_waiting_for_a_typed_answer(world: World) -> None:
+    w = world
+    callback = await walk(w, "🗄 Комод")
+    await w.press(w.screen(callback)[1], "✍️ Другая")
+    assert w.desk.in_session(OWNER)
+    await w.press(w.desk.library(member())[1], "➕ Новая вещь")
+    assert not w.desk.in_session(OWNER)  # a size typed now is an ordinary message again
+    await w.settle()
+    assert w.bot.delete_message.await_count >= 1  # and its prompt left the chat
+
+
+async def test_a_malformed_reading_says_it_could_not_read_and_keeps_nothing(world: World) -> None:
+    w = world
+    w.reading = {**READING, "columns": "две зоны", "colors": "бежевый"}
+    text, markup = await send_photo(w)
+    assert text == piece_desk.NOT_FURNITURE and store.projects(w.root) == []
+    w.reading = {**READING, "columns": [{"width_share": [1], "tiers": [{"part": "drawers", "height_share": "x"}]}]}
+    text, _ = await send_photo(w)
+    assert text.startswith(piece_desk.UNDERSTOOD)  # odd numbers are taken as even shares, not a crash
 
 
 async def test_a_photo_that_cannot_be_read_or_is_not_furniture_says_so_with_a_way_on(world: World) -> None:

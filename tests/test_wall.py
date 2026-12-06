@@ -1,5 +1,7 @@
 """A wall of furniture from zones and tiers, and a photo's reading turned into one."""
 
+from typing import Any
+
 import pytest
 
 from lunagpt.cad import photo, wall
@@ -38,7 +40,7 @@ def test_columns_follow_the_photo_and_rows_follow_the_norms() -> None:
         assert wall.bands(HALL, column) == [(0, 430), (460, 1950), (1950, 2590)]
     low = HALL.model_copy(update={"height": 2100})
     assert wall.upper_bottom(low) == 2090 - 300  # never less than 300 mm of cabinet
-    with pytest.raises(ValueError, match="narrower than 250"):
+    with pytest.raises(ValueError, match="too narrow"):
         wall.widths(HALL.model_copy(update={"width": 700}))
 
 
@@ -79,9 +81,10 @@ def test_a_reading_becomes_a_wall_fitted_to_the_place() -> None:
     assert built.material == "ЛДСП 16 мм, серо-бежевый" and built.not_built == ["зеркало", "куртка"]
     assert built.width == 2400 and wall.boards(built)
     lines = photo.told(built)
-    assert lines[0] == "1. Снизу вверх: открыто → открытая ниша → верхний шкаф (дверей 2)"
-    assert "рейки" in lines[1] and "крючков 4" in lines[1]
-    assert lines[2] == "Скамья с сиденьем, фасады с рамкой, кнобы" and lines[3] == "Не строю: зеркало, куртка"
+    assert lines[0] == "Во всю стену, до потолка"  # a reading that does not say is a wall, as before
+    assert lines[1] == "1. Снизу вверх: открыто → открытая ниша → верхний шкаф (дверей 2)"
+    assert "рейки" in lines[2] and "крючков 4" in lines[2]
+    assert lines[3] == "Скамья с сиденьем, фасады с рамкой, круглые ручки" and lines[4] == "Не строю: зеркало, куртка"
     with pytest.raises(ValueError):
         photo.wall_of({**READING, "is_furniture": False}, 2400, 2700, 450)
     with pytest.raises(ValueError):
@@ -116,3 +119,75 @@ def test_a_wide_cabinet_is_split_so_no_shelf_sags() -> None:
     modules = [spec for spec, _ in wall.layout(wide) if spec is not None]
     assert all(spec.partitions >= 1 for spec in modules)
     assert not any("прогнётся" in note.text for note in wall.advice(wide))
+
+
+def column(*tiers: dict[str, object], share: float = 1.0) -> dict[str, object]:
+    return {"width_share": share, "tiers": list(tiers)}
+
+
+def top(built: Wall) -> float:
+    return max(b.at[2] + b.size[2] for b in wall.boards(built) if b.kind not in ("hook", "slat"))
+
+
+def test_a_piece_on_its_own_is_built_to_its_own_height_not_the_ceiling() -> None:
+    chest = {**READING, "layout": "piece", "piece": "chest", "bench_seat": False,
+             "columns": [column({"part": "drawers", "height_share": 1, "drawers": 6})]}  # fmt: skip
+    built = photo.wall_of(chest, 800, 1100, 480)
+    assert built.layout == "piece" and not built.bench and top(built) == 1100
+    assert sum(b.kind == "front" for b in wall.boards(built)) == 6
+    assert wall.facts(built)[0] == "800 × 1100 × 480 мм, 1 зона по ширине"
+    assert not any("монтажную шину" in note.text for note in wall.advice(built))  # nothing hangs
+    assert photo.told(built)[0] == "Отдельная вещь"
+    stand = {**chest, "piece": "stand", "columns": [
+        column({"part": "drawers", "height_share": 0.6, "drawers": 1}, {"part": "open_shelves", "height_share": 0.4}),
+        column({"part": "drawers", "height_share": 0.6, "drawers": 1}, {"part": "open_shelves", "height_share": 0.4}),
+    ]}  # fmt: skip
+    built = photo.wall_of(stand, 1200, 550, 450)
+    assert top(built) == 550 and photo.layout_of(stand) == ("piece", "stand")
+    assert [t.part for t in built.columns[0].tiers] == ["drawers", "open_shelves"]  # a box, with a top and back
+    assert not any(b.name == "Стойка" for b in wall.boards(built))
+    with pytest.raises(ValueError, match="ceiling"):  # a wall is measured to the ceiling
+        photo.wall_of(READING, 2400, 900, 450)
+
+
+def test_a_kitchen_has_one_worktop_at_working_height_and_cabinets_over_the_splash_zone() -> None:
+    run: dict[str, Any] = {**READING, "layout": "kitchen", "bench_seat": True, "columns": [
+        column({"part": "base_cabinet", "height_share": 0.35, "doors": 2}, {"part": "open_niche", "height_share": 0.35},
+               {"part": "wall_cabinet", "height_share": 0.3, "doors": 2}, share=0.5),
+        column({"part": "drawers", "height_share": 0.35, "drawers": 3}, {"part": "open_niche", "height_share": 0.35},
+               {"part": "wall_cabinet", "height_share": 0.3, "doors": 1}, share=0.3),
+        column({"part": "tall_cabinet", "height_share": 1, "doors": 2}, share=0.2),
+    ]}  # fmt: skip
+    built = photo.wall_of(run, 2400, 2600, 600)
+    assert not built.bench and built.plinth == 100  # a kitchen has no bench; its plinth is a kitchen's
+    made = wall.boards(built)
+    (worktop,) = [b for b in made if b.kind == "worktop"]
+    assert not any(b.name == "Стойка" for b in made)  # over the worktop is the wall itself
+    assert worktop.at[2] + worktop.size[2] == 860 and worktop.size[0] == pytest.approx(2400 * 0.8, abs=2)
+    uppers = [b for b in made if b.name.startswith("Верхний шкаф") and "боковина" in b.name]
+    assert {b.at[2] for b in uppers} == {1460} and {b.size[2] for b in uppers} == {900}
+    sink = [run["columns"][1]] + [column({"part": "base_cabinet", "height_share": 1, "doors": 1}, share=0.2)]
+    alone = photo.wall_of({**run, "columns": [column({"part": "open_niche", "height_share": 0.1},
+                                                     {"part": "drawers", "height_share": 0.3, "drawers": 3}), *sink]},
+                          2400, 2600, 600)  # fmt: skip
+    assert [t.part for t in alone.columns[0].tiers] == ["drawers"]  # the open space under it was its legs
+    (worktop,) = [b for b in wall.boards(alone) if b.kind == "worktop"]
+    assert worktop.size[0] == 2400  # a base standing alone, the sink's, is under the worktop too
+    facts = wall.facts(built)
+    assert "Столешница на высоте 860 мм" in facts and "Верхние шкафы от 1460 мм до 2360 мм" in facts
+
+
+def test_what_was_seen_is_made_to_fit_rather_than_refused() -> None:
+    narrow = [Column(share=0.03, tiers=[Tier(part="niche")]), Column(share=0.97, tiers=[Tier(part="niche")])]
+    fitted = wall.fitted(narrow, 1200)
+    assert len(fitted) == 2 and min(c.share for c in fitted) * 1200 == pytest.approx(250)
+    crowded = [Column(share=1, tiers=[Tier(part="hanging", doors=1)]) for _ in range(8)]
+    assert len(wall.fitted(crowded, 2400)) == 6  # a rail needs 400 mm: two zones are merged
+    hall = HALL.model_copy(update={"columns": [
+        Column(tiers=[Tier(part="base_cabinet", doors=2, shelves=4), Tier(part="niche"),
+                      Tier(part="hanging", doors=2, shelves=3)]),
+        Column(tiers=[Tier(part="drawers", drawers=6), Tier(part="niche"), Tier(part="wall_cabinet", doors=2)]),
+    ]})  # fmt: skip
+    specs = [spec for spec, _ in wall.layout(hall) if spec is not None]
+    assert specs[0].shelves < 4 and specs[1].shelves <= 1 and specs[2].drawers < 6  # fewer, never a refusal
+    assert wall.facts(hall)[0].endswith("2 зоны по ширине") and wall.zones(5) == "5 зон" and wall.zones(21) == "21 зона"

@@ -10,19 +10,37 @@ because a model mistakes three doors for three drawers.
 
 import json
 import re
-from typing import Any
+from typing import Any, Literal
 
-from lunagpt.cad.wall import Column, Part, Tier, Wall
+from lunagpt.cad import wall as walls
+from lunagpt.cad.wall import Column, Layout, Part, Tier, Wall
 
 READING_MODEL = "luna-smart"
 READING_TOKENS = 3000
 
+LAYOUTS: list[Layout] = ["wall", "kitchen", "piece"]
+PIECES = ["chest", "stand", "rack", "robe", "cab"]  # the kinds of kinds.py a piece's sizes are suggested from
 TIER_PARTS = ["wall_cabinet", "base_cabinet", "drawers", "open_shelves", "open_niche", "tall_cabinet", "hanging"]
 SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "is_furniture": {"type": "boolean", "description": "На фото корпусная мебель, которую можно повторить"},
         "what": {"type": "string", "description": "Что это, по-русски, 2-5 слов: «прихожая со скамьёй»"},
+        "layout": {
+            "type": "string",
+            "enum": LAYOUTS,
+            "description": (
+                "wall — мебель во всю стену, до потолка или почти: прихожая, встроенный шкаф или стеллаж; "
+                "kitchen — кухня со столешницей; piece — отдельная вещь, которая до потолка не доходит: "
+                "комод, тумба, стеллаж, шкаф"
+            ),
+        },
+        "piece": {
+            "type": "string",
+            "enum": PIECES,
+            "description": "Для piece: chest — комод, stand — низкая тумба, rack — стеллаж, robe — шкаф для "
+            "одежды, cab — шкаф с дверями и полками",
+        },
         "columns": {
             "type": "array",
             "description": "Слева направо: вертикальные зоны мебели",
@@ -51,7 +69,7 @@ SCHEMA: dict[str, Any] = {
                                 "doors": {"type": "integer"},
                                 "drawers": {"type": "integer", "description": "Только выдвижные ящики, не двери"},
                                 "shelves": {"type": "integer"},
-                                "hooks": {"type": "integer"},
+                                "hooks": {"type": "integer", "description": "Крючков в этом ярусе этой зоны"},
                                 "back": {"type": "string", "enum": ["wall", "plain", "slats"]},
                             },
                             "required": ["part", "height_share"],
@@ -67,7 +85,8 @@ SCHEMA: dict[str, Any] = {
         "colors": {
             "type": "object",
             "properties": {
-                key: {"type": "string", "description": "#rrggbb"} for key in ("body", "fronts", "seat", "handles")
+                key: {"type": "string", "description": "#rrggbb; seat — сиденье скамьи или столешница"}
+                for key in ("body", "fronts", "seat", "handles")
             },
         },
         "color_names": {
@@ -77,7 +96,7 @@ SCHEMA: dict[str, Any] = {
         },
         "not_furniture": {"type": "array", "items": {"type": "string"}, "description": "Что на фото не строится"},
     },
-    "required": ["is_furniture", "what", "columns", "fronts", "handles", "colors"],
+    "required": ["is_furniture", "what", "layout", "columns", "fronts", "handles", "colors"],
 }
 PROMPT = (
     "Ты мебельщик. Посмотри на фото и опиши, из чего состоит эта корпусная мебель, сеткой: вертикальные "
@@ -85,6 +104,10 @@ PROMPT = (
     "открытое место (open_niche). Двери и выдвижные ящики не путай: у ящика фасад шире, чем высота, и ручка "
     "посередине. Крючки и рейки без дверей — это открытая ниша (open_niche), не шкаф. Каждую зону опиши от "
     "пола до верха целиком: открытое место у стены между нижним и верхним ярусом — тоже ярус (open_niche). "
+    "Открытая дверь — всё равно шкаф с дверями: посчитай и её, а что видно внутри (штанга, полки) — "
+    "это его содержимое, не открытые полки. Крючки считай только там, где они висят: полка с крючками над "
+    "скамьёй — это одна зона, не повторяй её крючки в каждой зоне. Скажи, что это: стена до потолка, кухня "
+    "или отдельная вещь (layout). Стол, стул, кровать, диван — не корпусная мебель. "
     "Размеров на фото нет: давай доли. Верни ответ вызовом reading."
 )
 PARTS: dict[str, Part] = {
@@ -95,6 +118,9 @@ WORDS = {  # how each tier is said back to the person
     "wall_cabinet": "верхний шкаф", "base_cabinet": "тумба", "drawers": "ящики", "open_shelves": "открытые полки",
     "niche": "открытая ниша", "open": "открыто", "tall_cabinet": "шкаф", "hanging": "шкаф для одежды",
 }  # fmt: skip
+BACKS: dict[str, Literal["wall", "plain", "slats"]] = {"wall": "wall", "plain": "plain", "slats": "slats"}
+WHAT = {"wall": "Во всю стену, до потолка", "kitchen": "Кухня со столешницей", "piece": "Отдельная вещь"}
+HANDLES = {"knob": "круглые ручки", "bar": "ручки-скобы", "none": "без ручек"}
 
 
 def request(image: str, image_type: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -133,16 +159,42 @@ def _count(value: Any, high: int) -> int:
         return 0
 
 
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def items(value: Any) -> list[dict[str, Any]]:
+    """The objects in a list the model gave; anything else in it, or no list at all, is nothing."""
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _share(value: Any) -> float:
+    try:
+        share = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    return share if share > 0 else 1.0
+
+
+def layout_of(reading: dict[str, Any]) -> tuple[Layout, str]:
+    """What the photo shows, by how it is built: a wall to the ceiling, a kitchen or a piece on its own;
+    and for a piece, the kind its sizes are suggested from."""
+    layout = reading.get("layout")
+    kind = reading.get("piece") if reading.get("piece") in PIECES else "cab"
+    return (layout if layout in LAYOUTS else "wall"), str(kind)
+
+
 def wall_of(reading: dict[str, Any], width: float, height: float, depth: float) -> Wall:
-    """The wall the reading describes, fitted to the place the person measured. Raises ValueError when
-    the photo is not of furniture this can build."""
-    if not reading.get("is_furniture", True):
+    """The wall the reading describes, fitted to the sizes the person gave. Raises ValueError when the
+    photo is not of furniture this can build, or the sizes cannot hold it."""
+    if not isinstance(reading, dict) or not reading.get("is_furniture", True):
         raise ValueError("not furniture")
-    bench = bool(reading.get("bench_seat"))
+    layout, _ = layout_of(reading)
+    bench = layout == "wall" and bool(reading.get("bench_seat"))
     columns = []
-    for column in reading.get("columns") or []:
+    for column in items(reading.get("columns")):
         tiers = []
-        for index, tier in enumerate(column.get("tiers") or []):
+        for index, tier in enumerate(items(column.get("tiers"))):
             part = PARTS.get(str(tier.get("part")))
             if part is None:
                 continue
@@ -150,7 +202,8 @@ def wall_of(reading: dict[str, Any], width: float, height: float, depth: float) 
                 part = "open"  # the open space under a seat
             if part in ("hanging", "tall_cabinet", "base_cabinet", "wall_cabinet") and not tier.get("doors"):
                 part = "niche" if index else "open"  # without doors it is an open place, whatever it was called
-            share = float(tier.get("height_share") or 1.0)
+            if layout == "piece" and part in ("niche", "open"):
+                part = "open_shelves"  # a piece on its own has no wall behind it: an open place is a box
             tiers.append(
                 Tier(
                     part=part,
@@ -158,38 +211,42 @@ def wall_of(reading: dict[str, Any], width: float, height: float, depth: float) 
                     drawers=_count(tier.get("drawers"), 6),
                     shelves=_count(tier.get("shelves"), 8),
                     hooks=_count(tier.get("hooks"), 12),
-                    back=tier.get("back") if tier.get("back") in ("wall", "plain", "slats") else "wall",
-                    share=share if share > 0 else 1.0,
+                    back=BACKS.get(str(tier.get("back")), "wall"),
+                    share=_share(tier.get("height_share")),
                 )  # fmt: skip
             )
+        legs = len(tiers) > 1 and tiers[0].part in ("open", "niche") and tiers[1].part in ("base_cabinet", "drawers")
+        if layout == "kitchen" and legs:
+            tiers.pop(0)  # the space under a base on legs is its legs, not a niche
         if tiers:
             if tiers[0].part == "drawers" and not tiers[0].drawers:
                 tiers[0].drawers = max(1, tiers[0].doors)  # a model that counted drawers as doors
-            share = float(column.get("width_share") or 1.0)
-            columns.append(Column(share=share if share > 0 else 1.0, tiers=tiers))
+            columns.append(Column(share=_share(column.get("width_share")), tiers=tiers))
     if not columns:
         raise ValueError("nothing to build")
-    colors = reading.get("colors") or {}
-    names = reading.get("color_names") or {}
+    colors, names = _dict(reading.get("colors")), _dict(reading.get("color_names"))
     body = _rgb(colors.get("body"), (0.92, 0.91, 0.88))
     fronts = _rgb(colors.get("fronts"), body)
+    handles = reading.get("handles")
+    top = names.get("seat") or ("дерево" if bench else "цвет по фото")
     return Wall(
-        title=str(reading.get("what") or "Мебель по фото").strip()[:60].capitalize(),
-        width=width, height=height, depth=depth, columns=columns, bench=bench,
+        title=(str(reading.get("what") or "").strip()[:60] or "Мебель по фото").capitalize(),
+        layout=layout, width=width, height=height, depth=depth, columns=walls.fitted(columns, width), bench=bench,
+        plinth=walls.KITCHEN_PLINTH_MM if layout == "kitchen" else 80.0,
         fronts="frame" if reading.get("fronts") == "frame" else "flat",
-        handle="knob" if reading.get("handles") == "knob" else "none" if reading.get("handles") == "none" else "bar",
+        handle=handles if handles in ("knob", "none") else "bar",
         material=f"ЛДСП 16 мм, {names.get('body') or 'цвет по фото'}", color=body,
         door_material=f"МДФ 16 мм, {names.get('fronts') or 'цвет по фото'}", door_color=fronts,
-        seat_material=f"массив 30 мм, {names.get('seat') or 'дерево'}",
+        seat_material=f"массив 30 мм, {top}", worktop_material=f"столешница 38 мм, {top}",
         seat_color=_rgb(colors.get("seat"), (0.72, 0.52, 0.32)),
         handle_color=_rgb(colors.get("handles"), (0.12, 0.12, 0.13)),
-        not_built=[str(item) for item in reading.get("not_furniture") or []][:6],
+        not_built=[str(item) for item in reading.get("not_furniture") or [] if isinstance(item, str)][:6],
     )  # fmt: skip
 
 
 def told(wall: Wall) -> list[str]:
     """The reading said back in plain words, one line per zone, before anything is built."""
-    lines = []
+    lines = [WHAT[wall.layout]]
     for index, column in enumerate(wall.columns, start=1):
         said = []
         for tier in column.tiers:
@@ -205,8 +262,7 @@ def told(wall: Wall) -> list[str]:
                 extra.append(f"крючков {tier.hooks}")
             said.append(word + (f" ({', '.join(extra)})" if extra else ""))
         lines.append(f"{index}. Снизу вверх: " + " → ".join(said))
-    style = ["фасады с рамкой" if wall.fronts == "frame" else "гладкие фасады",
-             {"knob": "кнобы", "bar": "ручки-скобы", "none": "без ручек"}[wall.handle]]  # fmt: skip
+    style = ["фасады с рамкой" if wall.fronts == "frame" else "гладкие фасады", HANDLES[wall.handle]]
     if wall.bench:
         style.insert(0, "скамья с сиденьем")
     lines.append(", ".join(style).capitalize())
