@@ -1,10 +1,14 @@
 """A box of boards from the sizes a person gave: the same numbers always give the same piece."""
 
+import asyncio
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
-from lunagpt.cad import carcass
+from lunagpt.cad import carcass, jobs, runner
 from lunagpt.cad.carcass import Carcass
+from lunagpt.cad.jobs import RunJob, RunResult
 
 SHELVING = Carcass(title="Стеллаж", width=900, height=1800, depth=300, partitions=1, shelves=4, holds="books")
 CABINET = Carcass(title="Тумба", width=800, height=850, depth=500, shelves=1, doors=2, plinth=100, holds="dishes")
@@ -114,3 +118,21 @@ def test_the_script_is_the_boards_and_the_sheets_a_maker_needs() -> None:
     assert "hide=" not in open_shelving and "Петля" not in open_shelving and "sheet('Внутри')" not in open_shelving
     assert "side='above'" not in open_shelving and open_shelving.count("side='right'") == 4
     assert "dim((16, 0, 0), (442, 0, 0))" in open_shelving and "dim((458, 0, 0), (884, 0, 0))" in open_shelving
+
+
+async def test_a_piece_is_built_from_sizes_through_the_queue_with_its_facts_and_warnings(tmp_path: Path) -> None:
+    async def worker() -> None:  # stands in for the CAD worker: takes the job, answers it
+        while (job := jobs.claim(tmp_path)) is None:
+            await asyncio.sleep(0.01)
+        assert isinstance(job, RunJob)
+        seen.append(job)
+        jobs.finish(tmp_path, RunResult(job=job.id, ok=True))
+
+    seen: list[RunJob] = []
+    answered = asyncio.create_task(worker())
+    result, notes = await runner.build_piece(tmp_path, SHELVING, author="Автор", code="P003")
+    await answered
+    (job,) = seen
+    assert result.ok and job.title == "Стеллаж" and job.author == "Автор" and job.code == "P003"
+    assert job.script == carcass.script(SHELVING) and job.facts == carcass.facts(SHELVING)
+    assert job.notes == [note.text for note in notes] and "прикрепите её к стене" in job.notes[-1]

@@ -111,6 +111,9 @@ class RunJob(BaseModel):
     author: str = ""
     code: str = ""
     date: str = ""  # ДД.ММ.ГГ where the person is; the worker's own clock runs on UTC
+    # What the passport for people says beside the pictures: the piece in a few lines, and warnings.
+    facts: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
     created: float = Field(default_factory=time.time)
 
 
@@ -159,6 +162,10 @@ class Paper(BaseModel):
     drawn: list[str] = Field(default_factory=list)  # parts that have a drawing of their own
     plain: int = 0  # positions that need none: plain rectangles and discs
     error: str = ""  # the model is fine but its drawings could not be made
+    passport: str = ""  # the sheets for people, as a path inside the projects folder
+    passport_sheets: list[dict[str, str]] = Field(default_factory=list)
+    passport_error: str = ""  # the strict set stands even when the passport could not be made
+    pictures: list[str] = Field(default_factory=list)  # the piece in a room: as it stands, and in use
 
 
 class RunResult(BaseModel):

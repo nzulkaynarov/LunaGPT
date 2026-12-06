@@ -106,13 +106,9 @@ def _view(c: Canvas, view: dict[str, Any], x0: float, y0: float, k: float) -> No
         run.sort(key=lambda d: min(d["a"][axis], d["b"][axis]))
         for turn, dim in enumerate(run):
             _size(c, dim, x0, y0, k, width, height, turn)
-    if view.get("title"):
-        _text(c, view["title"], x0 + width / 2, y0 + height + _pad_above(view) - 4.0, H_BODY, SOFT, anchor="middle")
-
-
-def _pad_above(view: dict[str, Any]) -> float:
-    rows = eskd._rows(view)["above"]
-    return (eskd.DIM_FIRST + eskd.DIM_STEP * (rows - 1) + 5.0 if rows else 2.0) + (8.0 if view.get("title") else 0.0)
+    if view.get("title"):  # above everything round the view: its sizes and the row of letters
+        above = eskd._pads(view, k)["above"]
+        _text(c, view["title"], x0 + width / 2, y0 + height + above - 4.0, H_BODY, SOFT, anchor="middle")
 
 
 def _size(

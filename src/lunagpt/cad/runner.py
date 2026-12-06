@@ -4,7 +4,8 @@ import asyncio
 import time
 from pathlib import Path
 
-from lunagpt.cad import jobs
+from lunagpt.cad import carcass, jobs
+from lunagpt.cad.carcass import Advice, Carcass
 from lunagpt.cad.jobs import ProbeJob, ProbeResult, RunJob, RunResult
 
 POLL_SECONDS = 0.3
@@ -19,10 +20,20 @@ async def run_script(
     title: str = "",
     author: str = "",
     code: str = "",
+    facts: list[str] | None = None,
+    notes: list[str] | None = None,
 ) -> tuple[RunResult, list[bytes]]:
     """The measurements and the pictures of one run. A worker that never answers gives a failed result
     with the reason, so whoever asked can say so instead of waiting forever."""
-    job = RunJob(script=script, title=title, author=author, code=code, date=time.strftime("%d.%m.%y"))
+    job = RunJob(
+        script=script,
+        title=title,
+        author=author,
+        code=code,
+        date=time.strftime("%d.%m.%y"),
+        facts=facts or [],
+        notes=notes or [],
+    )
     jobs.submit(root, job)
     started = time.monotonic()
     while True:
@@ -66,3 +77,19 @@ async def probe_script(
         if time.monotonic() - started > limit:
             return ProbeResult(job=job.id, ok=False, error="the CAD worker did not answer")
         await asyncio.sleep(poll)
+
+
+async def build_piece(root: Path, spec: Carcass, author: str = "", code: str = "") -> tuple[RunResult, list[Advice]]:
+    """A piece built from the sizes a person gave: the model, its pictures, the passport and the strict
+    set, with what goes against a norm. No model is asked anything, so it costs nothing to run."""
+    notes = carcass.advice(spec)
+    result, _ = await run_script(
+        root,
+        carcass.script(spec),
+        title=spec.title,
+        author=author,
+        code=code,
+        facts=carcass.facts(spec),
+        notes=[note.text for note in notes],
+    )
+    return result, notes

@@ -20,6 +20,7 @@ MM = 0.001
 SIZE = (900, 700)
 DIRECTIONS = ((-0.7, -1.0, 0.5), (0.9, -0.6, 0.35), (0.05, -0.2, 1.0))
 SHOW_SIZE = (1500, 1500)
+SHOW_MARGIN = 0.1  # how much further back than the tightest fit
 SHOW_LENS = 70.0
 SHOW_DIRECTION = (-0.62, -1.0, 0.3)  # a little to the left of the front, from about eye height
 SHOW_OPEN_DIRECTION = (-0.12, -1.0, 0.2)  # from the front: what matters now is inside
@@ -120,14 +121,22 @@ def _show(folder: str, build: dict[str, Any], objects: list[Any], low: Any, high
         scene.cycles.samples = 48
     scene.render.resolution_x, scene.render.resolution_y = SHOW_SIZE
     camera.data.lens = SHOW_LENS
-    aspect = SHOW_SIZE[1] / SHOW_SIZE[0]
-    half = math.atan(camera.data.sensor_width / 2 / camera.data.lens)
 
-    def shoot(direction: tuple[float, float, float], name: str, wider: float = 1.0) -> None:
-        distance = reach / 2 / math.sin(min(half, math.atan(math.tan(half) * aspect))) * 1.12 * wider
-        camera.location = centre + Vector(direction).normalized() * distance
-        camera.rotation_euler = (centre - camera.location).to_track_quat("-Z", "Y").to_euler()
-        camera.data.clip_end = distance * 10
+    def shoot(direction: tuple[float, float, float], name: str) -> None:
+        """Look from this side at everything there is now, open doors included, with a margin round it:
+        Blender works out how far back the camera must stand for every corner to be in the frame."""
+        corners = [o.matrix_world @ Vector(c) for o in objects for c in o.bound_box]
+        middle = (
+            Vector([min(c[i] for c in corners) for i in range(3)])
+            + Vector([max(c[i] for c in corners) for i in range(3)])
+        ) / 2
+        look = Vector(direction).normalized()
+        camera.rotation_euler = (-look).to_track_quat("-Z", "Y").to_euler()
+        camera.location = middle + look * reach * 3
+        bpy.context.view_layer.update()
+        fitted, _ = camera.camera_fit_coords(bpy.context.evaluated_depsgraph_get(), [v for c in corners for v in c])
+        camera.location = fitted + look * (fitted - middle).length * SHOW_MARGIN
+        camera.data.clip_end = (camera.location - middle).length * 10
         scene.render.filepath = os.path.join(folder, name)
         bpy.ops.render.render(write_still=True)
 
@@ -142,8 +151,7 @@ def _show(folder: str, build: dict[str, Any], objects: list[Any], low: Any, high
         for obj in by_name.get(pose["name"], []):
             obj.matrix_world = Matrix.Translation(point) @ turn @ Matrix.Translation(-point) @ obj.matrix_world
             moved = True
-    # Open doors reach out towards the viewer: the same place to stand, a step further back.
-    shoot(SHOW_OPEN_DIRECTION if moved else SHOW_OTHER_DIRECTION, "show_open.png", 1.12 if moved else 1.0)
+    shoot(SHOW_OPEN_DIRECTION if moved else SHOW_OTHER_DIRECTION, "show_open.png")
 
 
 def main() -> None:
