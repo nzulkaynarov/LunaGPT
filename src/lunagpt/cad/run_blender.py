@@ -19,8 +19,9 @@ from mathutils import Matrix, Vector
 MM = 0.001
 SIZE = (900, 700)
 DIRECTIONS = ((-0.7, -1.0, 0.5), (0.9, -0.6, 0.35), (0.05, -0.2, 1.0))
-SHOW_SIZE = (1500, 1500)
+SHOW_SIZE = (1600, 1420)  # the shape of the frames on the passport's first sheet, so nothing is cut off
 SHOW_MARGIN = 0.1  # how much further back than the tightest fit
+EYE_HEIGHT_M, EYE_LIFT = 1.6, 0.6
 SHOW_LENS = 70.0
 SHOW_DIRECTION = (-0.62, -1.0, 0.3)  # a little to the left of the front, from about eye height
 SHOW_OPEN_DIRECTION = (-0.12, -1.0, 0.2)  # from the front: what matters now is inside
@@ -130,7 +131,8 @@ def _show(folder: str, build: dict[str, Any], objects: list[Any], low: Any, high
             Vector([min(c[i] for c in corners) for i in range(3)])
             + Vector([max(c[i] for c in corners) for i in range(3)])
         ) / 2
-        look = Vector(direction).normalized()
+        # A low piece is seen from a standing person's eyes, from above: into the pulled-out drawer.
+        look = (Vector(direction) + Vector((0, 0, EYE_LIFT * max(0.0, 1 - high.z / EYE_HEIGHT_M)))).normalized()
         camera.rotation_euler = (-look).to_track_quat("-Z", "Y").to_euler()
         camera.location = middle + look * reach * 3
         bpy.context.view_layer.update()
@@ -149,7 +151,8 @@ def _show(folder: str, build: dict[str, Any], objects: list[Any], low: Any, high
         point = Vector(pose["point"]) * MM
         turn = Matrix.Rotation(math.radians(pose["degrees"]), 4, Vector(pose["axis"]).normalized())
         for obj in by_name.get(pose["name"], []):
-            obj.matrix_world = Matrix.Translation(point) @ turn @ Matrix.Translation(-point) @ obj.matrix_world
+            shift = Matrix.Translation(Vector(pose.get("shift") or (0, 0, 0)) * MM)
+            obj.matrix_world = shift @ Matrix.Translation(point) @ turn @ Matrix.Translation(-point) @ obj.matrix_world
             moved = True
     shoot(SHOW_OPEN_DIRECTION if moved else SHOW_OTHER_DIRECTION, "show_open.png")
 

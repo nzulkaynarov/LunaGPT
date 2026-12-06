@@ -7,13 +7,15 @@ the same piece.
 
 The scheme: two sides the full height; the top and the bottom between them; upright partitions between
 the top and the bottom; shelves between the uprights; a thin back nailed on behind; doors laid over the
-front; an optional plinth board under the bottom, set back from the front.
+front; an optional plinth board under the bottom, set back from the front. A section may instead be
+filled with drawers on ball-bearing slides, or carry a clothes rail under a hat shelf; a worktop may lie
+on top.
 """
 
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 BACK_MM = 4.0  # the hardboard back
 DOOR_GAP_MM = 2.0  # ГОСТ 16371-2014, п. 5.2.2: a door's gap is at most 2 mm a side
@@ -29,6 +31,24 @@ HOLDS = {"books": "книги", "dishes": "посуда", "clothes": "одежд
 CHIPBOARD_PA, CHIPBOARD_MM = 1.6e9, (13.0, 20.0)
 SAG = 1 / 200  # ГОСТ 16371-2014, п. 5.2.30: a shelf may sag 5 mm per metre
 TALL_MM = 1500.0
+# Drawers. Ball-bearing slides leave a gap at each side of the box and come in fixed lengths; both are
+# the slide maker's numbers, so the passport says to check them against the slides bought.
+SLIDE_GAP_MM = 13.0
+SLIDE_LENGTHS = (250.0, 300.0, 350.0, 400.0, 450.0, 500.0, 550.0, 600.0)
+DRAWER_CLEAR_MM = 40.0  # what a drawer box leaves free above and below it in its slot
+DRAWER_PULL = 0.7  # how far a drawer is pulled out in the picture, of its length
+# A clothes rail. ГОСТ 13025.1-85, п. 2: at least 50 mm from the rod's top to what is above it, the
+# rod's top no higher than 1900 mm, at least 1400 mm below it for long clothes (900 for short), and a
+# hanging compartment at least 560 mm deep.
+ROD_MM = 25.0
+ROD_HEADROOM_MM = 60.0
+ROD_TOP_MAX_MM, LONG_CLOTHES_MM, SHORT_CLOTHES_MM, HANGING_DEPTH_MM = 1900.0, 1400.0, 900.0, 560.0
+HAT_SHELF_MM = 300.0  # clear height over the hat shelf; ГОСТ 13025.1-85, п. 2 asks at least 170
+WORKTOP_OVERHANG_MM = 20.0  # in front of the fronts; practice
+# ГОСТ 13025.1-85, п. 10: the work surface of a kitchen base unit is 850-900 mm from the floor.
+WORK_SURFACE_MM = (850.0, 900.0)
+# ГОСТ 13025.1-85, п. 7: the top edge of the highest drawer front is no higher than 1250 mm.
+DRAWER_TOP_MAX_MM = 1250.0
 
 Holds = Literal["books", "dishes", "clothes", "things"]
 
@@ -49,9 +69,23 @@ class Carcass(BaseModel):
     back: bool = True
     doors: int = Field(default=0, ge=0, le=6)
     plinth: float = Field(default=0.0, ge=0, le=200)
+    drawers: int = Field(default=0, ge=0, le=6)  # in every section, filling it from the bottom to the top
+    rail: bool = False  # a clothes rail in every section, under a hat shelf when there is one shelf
+    worktop: float = Field(default=0.0, ge=0, le=60)  # thickness of a worktop on top; 0 is none
+    worktop_material: str = "столешница 38 мм"
     holds: Holds = "things"
     color: tuple[float, float, float] = (0.82, 0.71, 0.55)
     door_color: tuple[float, float, float] | None = None
+    worktop_color: tuple[float, float, float] = (0.86, 0.85, 0.82)
+
+    @model_validator(mode="after")
+    def _one_front(self) -> "Carcass":
+        """A section is either shelves behind doors, drawers, or a rail; mixing them is not built yet."""
+        if self.drawers and (self.doors or self.shelves or self.rail):
+            raise ValueError("drawers fill their section: no doors, shelves or rail with them")
+        if self.rail and self.shelves > 1:
+            raise ValueError("a rail takes at most one shelf, the hat shelf above it")
+        return self
 
 
 @dataclass(frozen=True)
@@ -60,8 +94,10 @@ class Board:
     size: tuple[float, float, float]  # along the width, the depth and the height
     at: tuple[float, float, float]
     material: str
-    kind: Literal["body", "back", "door", "handle"] = "body"
+    kind: Literal["body", "back", "door", "handle", "drawer", "front", "rail", "worktop"] = "body"
     hinge: Literal["", "left", "right"] = ""  # the side a door hangs on; a handle goes with its door
+    group: str = ""  # parts that move together when the piece is shown in use: «Дверь 1», «Ящик 3»
+    rod: bool = False  # round, along the width: its size's last two numbers are its diameter
 
 
 @dataclass(frozen=True)
@@ -88,6 +124,43 @@ def shelf_gap(spec: Carcass) -> float:
     return (inside - spec.shelves * spec.board) / (spec.shelves + 1)
 
 
+def shelf_heights(spec: Carcass) -> list[float]:
+    """Where each shelf's underside is, from the floor, the same in every section. Under a rail the one
+    shelf is the hat shelf, high up; otherwise the shelves share the height evenly."""
+    top = spec.height - spec.board  # the underside of the top
+    if spec.rail:
+        return [top - HAT_SHELF_MM - spec.board] if spec.shelves else []
+    gap = shelf_gap(spec)
+    return [spec.plinth + spec.board + (i + 1) * gap + i * spec.board for i in range(spec.shelves)]
+
+
+def rod_top(spec: Carcass) -> float:
+    """The height of the rail's top from the floor."""
+    above = (shelf_heights(spec) or [spec.height - spec.board])[0]
+    return min(above - ROD_HEADROOM_MM, ROD_TOP_MAX_MM)
+
+
+def slide_length(spec: Carcass) -> float:
+    """The longest standard slide that fits the body's depth; the drawer box is as long as its slide."""
+    fits = [length for length in SLIDE_LENGTHS if length <= _body_depth(spec) - 10]
+    if not fits:
+        raise ValueError("the body is too shallow for drawers: the shortest slide is 250 mm")
+    return fits[-1]
+
+
+def _sections(spec: Carcass) -> list[tuple[float, float, float, float]]:
+    """For every section: where its clear opening starts and how wide it is, and where the fronts laid
+    over it start and end (over the outer sides, and to the middle of a partition, less the gaps)."""
+    t, w, clear = spec.board, spec.width, section_width(spec)
+    out = []
+    for index in range(spec.partitions + 1):
+        x = t + index * (clear + t)
+        left = DOOR_GAP_MM if index == 0 else x - t / 2 + DOOR_GAP_MM / 2
+        right = w - DOOR_GAP_MM if index == spec.partitions else x + clear + t / 2 - DOOR_GAP_MM / 2
+        out.append((x, clear, left, right))
+    return out
+
+
 def boards(spec: Carcass) -> list[Board]:
     """Every board of the piece, where it stands. X runs along the width, Y from the front to the back,
     Z up from the floor; doors stand in front of Y = 0."""
@@ -108,12 +181,23 @@ def boards(spec: Carcass) -> list[Board]:
         upright = (t, d, h - spec.plinth - 2 * t)
         out.append(Board(f"Перегородка {index + 1}", upright, (x, 0, spec.plinth + t), spec.material))
     setback = SHELF_SETBACK_MM if spec.doors else 0.0
-    for section in range(spec.partitions + 1):
-        x = t + section * (clear + t)
-        for index in range(spec.shelves):
-            z = spec.plinth + t + (index + 1) * gap + index * t
-            name = f"Полка {section * spec.shelves + index + 1}"
+    heights = shelf_heights(spec)
+    for section, (x, _, _, _) in enumerate(_sections(spec)):
+        for index, z in enumerate(heights):
+            name = f"Полка {section * len(heights) + index + 1}"
             out.append(Board(name, (clear, d - setback, t), (x, setback, z), spec.material))
+        if spec.rail:  # the rod runs between the uprights, halfway back, held by a holder at each end
+            centre = rod_top(spec) - ROD_MM / 2
+            at = (x + 1, d / 2 - ROD_MM / 2, centre - ROD_MM / 2)
+            name = f"Штанга Ø{ROD_MM:g} × {clear - 2:g} мм"
+            out.append(Board(name, (clear - 2, ROD_MM, ROD_MM), at, "металл", "rail", rod=True))
+    if spec.drawers:
+        out += _drawers(spec)
+    if spec.worktop:
+        front = t if spec.doors or spec.drawers else 0.0
+        size = (w, spec.depth + front + WORKTOP_OVERHANG_MM, spec.worktop)
+        at = (0.0, -front - WORKTOP_OVERHANG_MM, h)
+        out.append(Board("Столешница", size, at, spec.worktop_material, "worktop"))
     if spec.back:
         size = (w - 4, BACK_MM, h - spec.plinth - 4)
         out.append(Board("Задняя стенка", size, (2, d, spec.plinth + 2), "ХДФ 4 мм", "back"))
@@ -126,31 +210,77 @@ def boards(spec: Carcass) -> list[Board]:
             # Doors hang in pairs that open away from each other; a single door hangs on the left.
             hinge: Literal["left", "right"] = "left" if index % 2 == 0 else "right"
             board = spec.door_material or spec.material
-            out.append(Board(f"Дверь {index + 1}", (door_w, t, door_h), at, board, "door", hinge))
+            group = f"Дверь {index + 1}"
+            out.append(Board(group, (door_w, t, door_h), at, board, "door", hinge, group))
             # A tall door is pulled at hand height, a low one near its top edge.
             low = 1000.0 - HANDLE_MM[2] / 2 if door_h > 1200 else at[2] + door_h - HANDLE_EDGE_MM - HANDLE_MM[2]
             from_edge = door_w - HANDLE_EDGE_MM - HANDLE_MM[0] if hinge == "left" else HANDLE_EDGE_MM
             grip = (x + from_edge, -t - HANDLE_MM[1], low)
-            out.append(Board(f"Ручка {index + 1}", HANDLE_MM, grip, "металл", "handle", hinge))
+            out.append(Board(f"Ручка {index + 1}", HANDLE_MM, grip, "металл", "handle", hinge, group))
+    return out
+
+
+def _drawers(spec: Carcass) -> list[Board]:
+    """Drawers filling every section from the bottom to the top: a box of four boards on a hardboard
+    bottom running on slides, a front laid over the body, a handle across the front's middle."""
+    t, out = spec.board, []
+    length, slot = slide_length(spec), (spec.height - spec.plinth - 2 * t) / spec.drawers
+    box_h = slot - DRAWER_CLEAR_MM
+    if box_h < 60:
+        raise ValueError("the drawers come out too low: fewer drawers or a taller piece")
+    face_h = (spec.height - spec.plinth - DOOR_GAP_MM * (spec.drawers + 1)) / spec.drawers
+    number = 0
+    for x, clear, left, right in _sections(spec):
+        box_w = clear - 2 * SLIDE_GAP_MM
+        for index in range(spec.drawers):
+            number += 1
+            group = f"Ящик {number}"
+            z = spec.plinth + t + index * slot + DRAWER_CLEAR_MM / 2
+            bx, side_h, low = x + SLIDE_GAP_MM, box_h - BACK_MM, z + BACK_MM
+            inner = box_w - 2 * t
+            for name, size, at, material in (
+                ("Дно", (box_w, length, BACK_MM), (bx, 0, z), "ХДФ 4 мм"),
+                ("Бок", (t, length, side_h), (bx, 0, low), spec.material),
+                ("Бок", (t, length, side_h), (bx + box_w - t, 0, low), spec.material),
+                ("Стенка", (inner, t, side_h), (bx + t, 0, low), spec.material),
+                ("Стенка", (inner, t, side_h), (bx + t, length - t, low), spec.material),
+            ):
+                out.append(Board(f"{name} ящика {number}", size, at, material, "drawer", group=group))
+            fz = spec.plinth + DOOR_GAP_MM + index * (face_h + DOOR_GAP_MM)
+            board = spec.door_material or spec.material
+            out.append(
+                Board(f"Фасад ящика {number}", (right - left, t, face_h), (left, -t, fz), board, "front", group=group)
+            )
+            grip = ((left + right - HANDLE_MM[2]) / 2, -t - HANDLE_MM[1], fz + face_h / 2 - HANDLE_MM[0] / 2)
+            size = (HANDLE_MM[2], HANDLE_MM[1], HANDLE_MM[0])  # lying across the front
+            out.append(Board(f"Ручка ящика {number}", size, grip, "металл", "handle", group=group))
     return out
 
 
 def facts(spec: Carcass) -> list[str]:
     """What the piece is, in a few short lines a person takes in at a glance."""
     sections = spec.partitions + 1
-    out = [f"{spec.width:g} × {spec.height:g} × {spec.depth + (spec.board if spec.doors else 0):g} мм"]
+    front = spec.board if spec.doors or spec.drawers else 0.0
+    deep = spec.depth + front + (WORKTOP_OVERHANG_MM if spec.worktop else 0.0)
+    out = [f"{spec.width:g} × {spec.height + spec.worktop:g} × {deep:g} мм"]
     if sections > 1:
         out.append(f"Секций: {sections}, каждая {section_width(spec):.0f} мм шириной")
-    if spec.shelves:
+    if spec.shelves and not spec.rail:
         out.append(f"Полок: {spec.shelves * sections}, между ними {shelf_gap(spec):.0f} мм")
+    if spec.rail:
+        out.append(f"Штанга для одежды на высоте {rod_top(spec):.0f} мм" + (", над ней полка" if spec.shelves else ""))
+    if spec.drawers:
+        out.append(f"Ящиков: {spec.drawers * sections}, на направляющих {slide_length(spec):g} мм")
     if spec.doors:
         out.append(f"Дверей: {spec.doors}")
+    if spec.worktop:
+        out.append(f"Столешница {spec.worktop:g} мм, высота стола {spec.height + spec.worktop:g} мм")
     if spec.plinth:
         out.append(f"Цоколь {spec.plinth:g} мм")
     return out
 
 
-def shelf_limit(spec: Carcass) -> float | None:
+def shelf_limit(spec: Carcass, holds: Holds | None = None) -> float | None:
     """The longest shelf of this board that sags no more than the norm allows under what it holds:
     a freely lying shelf under an even load, 5·q·L⁴ / (384·E·I) ≤ L/200. Creep is not counted, so the
     real limit is somewhat shorter. None when the board is not chipboard of a thickness the standard
@@ -158,17 +288,18 @@ def shelf_limit(spec: Carcass) -> float | None:
     if not CHIPBOARD_MM[0] <= spec.board <= CHIPBOARD_MM[1]:
         return None
     thickness = spec.board / 1000
-    limit = (384 * CHIPBOARD_PA * thickness**3 * SAG / (60 * LOADS[spec.holds])) ** (1 / 3)
+    limit = (384 * CHIPBOARD_PA * thickness**3 * SAG / (60 * LOADS[holds or spec.holds])) ** (1 / 3)
     return float(round(limit * 100) * 10)  # in mm, to the nearest centimetre
 
 
 def advice(spec: Carcass) -> list[Advice]:
     out = []
-    clear, gap, limit = section_width(spec), shelf_gap(spec), shelf_limit(spec)
+    on_shelf: Holds = "things" if spec.rail else spec.holds  # over a rail is the hat shelf: light things
+    clear, gap, limit = section_width(spec), shelf_gap(spec), shelf_limit(spec, on_shelf)
     if spec.shelves and limit is not None and clear > limit:
         out.append(
             Advice(
-                f"Полка {clear:.0f} мм под «{HOLDS[spec.holds]}» прогнётся: для плиты {spec.board:.0f} мм предел "
+                f"Полка {clear:.0f} мм под «{HOLDS[on_shelf]}» прогнётся: для плиты {spec.board:.0f} мм предел "
                 f"около {limit:.0f} мм. Добавьте перегородку или возьмите плиту толще.",
                 "расчёт по норме прогиба ГОСТ 16371-2014, п. 5.2.30",
                 "calculation",
@@ -190,10 +321,62 @@ def advice(spec: Carcass) -> list[Advice]:
                 "norm",
             )
         )
-    if spec.shelves and spec.holds == "clothes" and gap < 170:
+    if spec.shelves and spec.holds == "clothes" and not spec.rail and gap < 170:
         out.append(
             Advice(
                 f"Между полками {gap:.0f} мм. Для белья норма — не меньше 170 мм.", "ГОСТ 13025.1-85, п. 3.1", "norm"
+            )
+        )
+    if spec.rail:
+        below = rod_top(spec) - (spec.plinth + spec.board)
+        if below < SHORT_CLOTHES_MM:
+            out.append(
+                Advice(
+                    f"Под штангой {below:.0f} мм: одежда не поместится. Норма — от 900 мм для короткой одежды.",
+                    "ГОСТ 13025.1-85, п. 2",
+                    "norm",
+                )
+            )
+        elif below < LONG_CLOTHES_MM:
+            out.append(
+                Advice(
+                    f"Под штангой {below:.0f} мм: только для короткой одежды. Для длинной норма — от 1400 мм.",
+                    "ГОСТ 13025.1-85, п. 2",
+                    "norm",
+                )
+            )
+        if _body_depth(spec) < HANGING_DEPTH_MM:
+            out.append(
+                Advice(
+                    f"Глубина {_body_depth(spec):.0f} мм: плечики встанут косо. Для одежды норма — от 560 мм.",
+                    "ГОСТ 13025.1-85, п. 2",
+                    "norm",
+                )
+            )
+    if spec.drawers:
+        out.append(
+            Advice(
+                f"Ящики рассчитаны на шариковые направляющие {slide_length(spec):g} мм с зазором 13 мм с каждой "
+                "стороны. Сверьте с паспортом купленных направляющих.",
+                "паспорт направляющих",
+                "practice",
+            )
+        )
+        top = spec.height - DOOR_GAP_MM
+        if top > DRAWER_TOP_MAX_MM:
+            out.append(
+                Advice(
+                    f"Верх верхнего ящика на высоте {top:.0f} мм: неудобно. Норма — не выше 1250 мм.",
+                    "ГОСТ 13025.1-85, п. 7",
+                    "norm",
+                )
+            )
+    if spec.worktop and not WORK_SURFACE_MM[0] <= spec.height + spec.worktop <= WORK_SURFACE_MM[1]:
+        out.append(
+            Advice(
+                f"Высота столешницы {spec.height + spec.worktop:.0f} мм. Для кухни норма — от 850 до 900 мм.",
+                "ГОСТ 13025.1-85, п. 10",
+                "norm",
             )
         )
     if spec.height >= TALL_MM:
@@ -216,22 +399,35 @@ def script(spec: Carcass) -> str:
     requirements a maker needs. It is plain text a person can open and change by hand."""
     t, w, h = spec.board, spec.width, spec.height
     body, door = spec.color, spec.door_color or spec.color
-    colors = {"body": body, "back": (0.93, 0.93, 0.9), "door": door, "handle": (0.12, 0.12, 0.13)}
+    colors = {
+        "body": body, "back": (0.93, 0.93, 0.9), "door": door, "front": door, "handle": (0.12, 0.12, 0.13),
+        "drawer": body, "rail": (0.72, 0.73, 0.75), "worktop": spec.worktop_color,
+    }  # fmt: skip
     lines = [f"# {spec.title}: {w:g} × {h:g} × {spec.depth:g} мм. Собрано по размерам, без догадок."]
-    for board in boards(spec):
+    every = boards(spec)
+    for board in every:
         dx, dy, dz = board.size
-        bought = ", bought=True" if board.kind == "handle" else ""
-        lines.append(
-            f"show(Part.makeBox({dx:g}, {dy:g}, {dz:g}, App.Vector{_vector(board.at)}), {board.name!r}, "
-            f"color={colors[board.kind]!r}, material={board.material!r}{bought})"
-        )
-    for board in boards(spec):  # how the doors stand when the piece is shown in use
-        if not board.hinge:
+        if board.rod:
+            axis_at = (board.at[0], board.at[1] + dy / 2, board.at[2] + dz / 2)
+            shape = f"Part.makeCylinder({dy / 2:g}, {dx:g}, App.Vector{_vector(axis_at)}, App.Vector(1, 0, 0))"
+        else:
+            shape = f"Part.makeBox({dx:g}, {dy:g}, {dz:g}, App.Vector{_vector(board.at)})"
+        bought = ", bought=True" if board.kind in ("handle", "rail") else ""
+        color = colors["back"] if board.material.startswith("ХДФ") else colors[board.kind]  # one hardboard, one colour
+        lines.append(f"show({shape}, {board.name!r}, color={color!r}, material={board.material!r}{bought})")
+    posed: set[str] = set()  # a pose moves every part of its name: two sides of one drawer are posed once
+    for board in every:  # how the piece stands when it is shown in use: doors open, top drawers pulled out
+        if board.name in posed:
             continue
-        leaf = next(b for b in boards(spec) if b.kind == "door" and b.name.split()[-1] == board.name.split()[-1])
-        edge = leaf.at[0] if board.hinge == "left" else leaf.at[0] + leaf.size[0]
-        swing = -OPEN_DEGREES if board.hinge == "left" else OPEN_DEGREES
-        lines.append(f"pose({board.name!r}, {_vector((edge, -t, 0))}, (0, 0, 1), {swing:g})")
+        posed.add(board.name)
+        if board.hinge:
+            leaf = next(b for b in every if b.kind == "door" and b.group == board.group)
+            edge = leaf.at[0] if board.hinge == "left" else leaf.at[0] + leaf.size[0]
+            swing = -OPEN_DEGREES if board.hinge == "left" else OPEN_DEGREES
+            lines.append(f"pose({board.name!r}, {_vector((edge, -t, 0))}, (0, 0, 1), {swing:g})")
+        elif board.group.startswith("Ящик") and int(board.group.split()[-1]) % spec.drawers == 0:
+            pull = slide_length(spec) * DRAWER_PULL
+            lines.append(f"pose({board.name!r}, shift=(0, {-pull:g}, 0))")
     clear, gap = section_width(spec), shelf_gap(spec)
     inner: list[str] = []
     if spec.partitions:  # the clear width of every section
@@ -244,16 +440,27 @@ def script(spec: Carcass) -> str:
         stops = [spec.plinth + t] + [spec.plinth + t + (i + 1) * (gap + t) for i in range(spec.shelves)]
         for low, high in zip(stops, stops[1:], strict=False):
             inner.append(f"dim({_vector((w, 0, low))}, {_vector((w, 0, high))}, side='right')")
+    if spec.rail:  # where the rail is, from the bottom board's top
+        inner.append(f"dim({_vector((w, 0, spec.plinth + t))}, {_vector((w, 0, rod_top(spec)))}, side='right')")
     overall = [
         f"dim({_vector((0, 0, 0))}, {_vector((w, 0, 0))})",
-        f"dim({_vector((0, 0, 0))}, {_vector((0, 0, h))}, side='left')",
+        f"dim({_vector((0, 0, 0))}, {_vector((0, 0, h + spec.worktop))}, side='left')",
     ]
-    front = -t if spec.doors else 0.0
+    if spec.drawers:  # the fronts' heights, one chain on the right
+        face = (h - spec.plinth - DOOR_GAP_MM * (spec.drawers + 1)) / spec.drawers
+        for index in range(spec.drawers):
+            low = spec.plinth + DOOR_GAP_MM + index * (face + DOOR_GAP_MM)
+            overall.append(f"dim({_vector((w, 0, low))}, {_vector((w, 0, low + face))}, side='right')")
+    front = -t if spec.doors or spec.drawers else 0.0
     side_view = ["view('left', title='Вид сбоку')", f"dim({_vector((0, front, 0))}, {_vector((0, spec.depth, 0))})"]
     lines.append("sheet('Общий вид')")
-    if spec.doors:
+    if spec.doors or spec.drawers:
+        covered = "двери сняты" if spec.doors else "фасады сняты"
+        hide = "['Дверь', 'Ручка', 'Фасад', 'Столешница']"
         lines += ["view('front', title='Вид спереди')", *overall, *side_view]
-        lines += ["sheet('Внутри')", "view('front', hide=['Дверь', 'Ручка'], title='Внутри, двери сняты')", *inner]
+        lines += ["sheet('Внутри')", f"view('front', hide={hide}, title='Внутри, {covered}')", *inner]
+        if spec.drawers and spec.back:  # drawer boxes fill the inside: the back is seen only from behind
+            lines.append("view('back', title='Вид сзади')")
     else:
         lines += ["view('front', title='Вид спереди')", *overall, *inner, *side_view]
     joints = 2 * (2 + spec.partitions) + (2 if spec.plinth else 0)  # ends of boards that meet an upright
@@ -262,6 +469,11 @@ def script(spec: Carcass) -> str:
         lines.append(f"item('Полкодержатель', {4 * spec.shelves * (spec.partitions + 1)})")
     if spec.doors:
         lines.append(f"item('Петля накладная', {2 * spec.doors}, 'число уточнить')")
+    if spec.drawers:
+        pairs = spec.drawers * (spec.partitions + 1)
+        lines.append(f"item('Направляющие шариковые {slide_length(spec):g} мм, пара', {pairs})")
+    if spec.rail:
+        lines.append(f"item('Штангодержатель', {2 * (spec.partitions + 1)})")
     lines.append("require('Кромки деталей из плиты облицевать кромкой.')")
     if spec.doors:
         lines.append("require('Зазоры дверей по краям и между собой 2 мм.')")

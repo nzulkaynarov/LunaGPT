@@ -62,7 +62,10 @@ OUTLINE_AREA = 0.002  # and a plain rectangle or disc fills its own outline this
 FACING = 0.2  # a face looks at the viewer when its normal leans towards the eye at least this much
 FACES_TRIED = 4  # faces of one part tried when looking for a spot the viewer can see
 # Where on a face to look, as fractions of its two parameters: the middle first, then around it.
-SPOTS = ((0.5, 0.5), (0.2, 0.5), (0.8, 0.5), (0.5, 0.2), (0.5, 0.8), (0.2, 0.2), (0.8, 0.8), (0.0, 0.5), (0.35, 0.5))
+SPOTS = (
+    (0.5, 0.5), (0.2, 0.5), (0.8, 0.5), (0.5, 0.2), (0.5, 0.8), (0.2, 0.2), (0.8, 0.8), (0.0, 0.5), (0.35, 0.5),
+    (0.65, 0.5), (0.1, 0.5), (0.9, 0.5),
+)  # fmt: skip
 RAYS_PER_PART = 8
 MAX_STOPS = 10  # corners and holes dimensioned along one side of a plate before the chain is unreadable
 
@@ -136,10 +139,16 @@ class Drafting:
         self.items.append({"name": str(name)[:80], "quantity": quantity, "note": str(note)[:40]})
 
     def pose(
-        self, name: str, point: tuple[float, float, float], axis: tuple[float, float, float], degrees: float
+        self,
+        name: str,
+        point: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        axis: tuple[float, float, float] = (0.0, 0.0, 1.0),
+        degrees: float = 0.0,
+        shift: tuple[float, float, float] = (0.0, 0.0, 0.0),
     ) -> None:
-        """How a part moves when the piece is shown in use: a door swung open about its hinge line.
-        Only the picture for people uses it; the model, its sizes and its drawings stay as built."""
+        """How a part moves when the piece is shown in use: a door swung open about its hinge line, a
+        drawer pulled out by `shift`. Only the picture for people uses it; the model, its sizes and its
+        drawings stay as built."""
         if len(self.poses) >= MAX_POSES:
             raise ValueError(f"too many poses: at most {MAX_POSES}")
         self.poses.append(
@@ -148,6 +157,7 @@ class Drafting:
                 "point": [float(v) for v in point],
                 "axis": [float(v) for v in axis],
                 "degrees": float(degrees),
+                "shift": [float(v) for v in shift],
             }
         )
 
@@ -253,6 +263,9 @@ def _stem(name: str) -> str:
 def common_name(names: list[str]) -> str:
     """What to call parts that are the same but were named apart, as «Тумба 1 боковина» and «Тумба 2
     боковина» are: the words all the names share. Parts that share none are listed by their own words."""
+    if len(set(names)) == 1:  # one name: kept whole but for a copy number at its end
+        whole = _stem(names[0])
+        return whole[:1].upper() + whole[1:]
     split = [re.findall(r"[^\s,;]+", name) for name in names]
     shared = [word for word in split[0] if not re.search(r"\d", word) and all(word in other for other in split[1:])]
     if shared and len(names) > 1:
@@ -355,7 +368,19 @@ def _seen_at(index: int, chosen: list[int], shapes: list[Any], boxes: list[Any],
     of a face are tried, since the middle of a drawer front is just where its handle sits and the
     middle of a round leg's side may look away."""
     tried = 0
-    for face in sorted(shapes[index].Faces, key=lambda f: f.Area, reverse=True)[:FACES_TRIED]:
+
+    def facing(face: Any) -> bool:
+        """Some of the face looks at the viewer: on a rod's round face only a strip of it does."""
+        try:
+            u0, u1, v0, v1 = face.ParameterRange
+            return any(face.normalAt(u0 + (u1 - u0) * fu, v0 + (v1 - v0) * fv).dot(eye) >= FACING for fu, fv in SPOTS)
+        except Exception:
+            return False
+
+    # Only faces turned towards the viewer are worth a ray: the thin front edge of a drawer's bottom
+    # is the only face of it a front view shows, and it is the smallest.
+    turned = [face for face in shapes[index].Faces if facing(face)]
+    for face in sorted(turned, key=lambda f: f.Area, reverse=True)[:FACES_TRIED]:
         u0, u1, v0, v1 = face.ParameterRange
         for fu, fv in SPOTS:
             try:

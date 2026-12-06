@@ -130,3 +130,15 @@ def test_a_long_cut_list_runs_onto_more_sheets(tmp_path: Path) -> None:
     assert [page["title"] for page in pages].count("Детали для распила") == 3
     texts = pages_of(tmp_path / "passport.pdf")
     assert "Деталь 40" in texts[-1] and "Остальные — на листе «Детали»." in texts[0]
+
+
+def test_a_size_given_on_one_view_is_not_repeated_on_the_next(tmp_path: Path) -> None:
+    again = dict(DRAWING)
+    back = view("back", (1200, 2000), "Вид сзади", [
+        {"a": [0, 0], "b": [1200, 0], "side": "below", "row": 0, "value": 1200.0},
+        {"a": [0, 0], "b": [0, 2000], "side": "left", "row": 0, "value": 2000.0},
+    ])  # fmt: skip
+    again["sheets"] = [{"title": "Общий вид", "views": [*DRAWING["sheets"][0]["views"], back]}]
+    passport.album(tmp_path / "passport.pdf", again, passport.Info(title="Шкаф"), None)
+    sizes = pages_of(tmp_path / "passport.pdf")[0]
+    assert sizes.count("1200") == 1 and sizes.count("2000") == 1 and "Вид сзади" in sizes

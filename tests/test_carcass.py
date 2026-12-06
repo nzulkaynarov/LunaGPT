@@ -107,7 +107,7 @@ def test_the_script_is_the_boards_and_the_sheets_a_maker_needs() -> None:
     for line in (
         "sheet('Общий вид')", "view('front', title='Вид спереди')", "dim((0, 0, 0), (800, 0, 0))",
         "dim((0, 0, 0), (0, 0, 850), side='left')", "dim((0, -16, 0), (0, 500, 0))",
-        "view('front', hide=['Дверь', 'Ручка'], title='Внутри, двери сняты')",
+        "view('front', hide=['Дверь', 'Ручка', 'Фасад', 'Столешница'], title='Внутри, двери сняты')",
         "dim((800, 0, 0), (800, 0, 100), side='right')", "item('Петля накладная', 4, 'число уточнить')",
         "item('Конфирмат 7×50', 12, 'оценка')", "item('Полкодержатель', 4)", "view('left', title='Вид сбоку')",
         "require('Кромки деталей из плиты облицевать кромкой.')",
@@ -136,3 +136,78 @@ async def test_a_piece_is_built_from_sizes_through_the_queue_with_its_facts_and_
     assert result.ok and job.title == "Стеллаж" and job.author == "Автор" and job.code == "P003"
     assert job.script == carcass.script(SHELVING) and job.facts == carcass.facts(SHELVING)
     assert job.notes == [note.text for note in notes] and "прикрепите её к стене" in job.notes[-1]
+
+
+CHEST = Carcass(title="Комод", width=900, height=850, depth=450, partitions=1, drawers=3, plinth=60)
+WARDROBE = Carcass(title="Шкаф", width=1000, height=2100, depth=600, shelves=1, rail=True, doors=2, holds="clothes")
+KITCHEN = Carcass(title="Тумба", width=600, height=822, depth=560, drawers=3, plinth=100, worktop=38)
+
+
+def test_drawers_are_boxes_on_slides_under_fronts_laid_over_the_body() -> None:
+    boards = by_name(CHEST)
+    assert carcass.slide_length(CHEST) == 400  # 446 mm of body: the longest slide that fits is 400
+    clear = carcass.section_width(CHEST)
+    assert clear == 426
+    bottom = boards["Дно ящика 1"]
+    assert bottom.size == (426 - 26, 400, 4) and bottom.at[0] == 16 + 13  # 13 mm for the slide at each side
+    sides = [b for b in carcass.boards(CHEST) if b.name == "Бок ящика 1"]
+    assert len(sides) == 2 and sides[1].at[0] + sides[1].size[0] == 16 + 13 + 400
+    slot = (850 - 60 - 32) / 3
+    assert bottom.at[2] == 60 + 16 + 20 and boards["Бок ящика 1"].size[2] == slot - 40 - 4
+    fronts = [b for b in carcass.boards(CHEST) if b.kind == "front"]
+    assert len(fronts) == 6 and fronts[0].at == (2, -16, 62)
+    assert fronts[0].at[0] + fronts[0].size[0] == 450 - 1  # to the partition's middle, less half a gap
+    assert fronts[3].at[0] == 450 + 1 and fronts[3].at[0] + fronts[3].size[0] == 898
+    handles = [b for b in carcass.boards(CHEST) if b.kind == "handle"]
+    assert len(handles) == 6 and handles[0].size == (160, 26, 12)  # lying across the front
+    groups = {b.group for b in carcass.boards(CHEST) if b.group}
+    assert groups == {f"Ящик {n}" for n in range(1, 7)}
+    text = carcass.script(CHEST)
+    # The top drawer of each section is pulled out: its bottom, sides, walls, front and handle, each name once.
+    assert text.count("pose(") == 2 * 5 and text.count("pose('Бок ящика 3', shift=(0, -280, 0))") == 1
+    assert (
+        "pose('Фасад ящика 3', shift=(0, -280, 0))" in text and "item('Направляющие шариковые 400 мм, пара', 6)" in text
+    )
+    assert "view('front', hide=['Дверь', 'Ручка', 'Фасад', 'Столешница'], title='Внутри, фасады сняты')" in text
+    assert "Ящиков: 6, на направляющих 400 мм" in carcass.facts(CHEST)
+    said = [a.text for a in carcass.advice(CHEST)]
+    assert any("Сверьте с паспортом купленных направляющих" in text for text in said)
+
+
+def test_a_rail_hangs_under_the_hat_shelf_at_the_heights_the_norm_allows() -> None:
+    (shelf,) = [b for b in carcass.boards(WARDROBE) if b.name.startswith("Полка")]
+    assert shelf.at[2] == 2100 - 16 - 300 - 16  # 300 mm of clear room for hats over it
+    assert carcass.rod_top(WARDROBE) == 1768 - 60  # 60 mm under the shelf: the norm asks at least 50
+    (rod,) = [b for b in carcass.boards(WARDROBE) if b.kind == "rail"]
+    assert rod.rod and rod.name == "Штанга Ø25 × 966 мм" and rod.at[1] == (596 - 25) / 2  # halfway back
+    assert carcass.advice(WARDROBE)[0].text.endswith("Это совет, а не норма.")  # a hat shelf is not overloaded
+    low = WARDROBE.model_copy(update={"height": 1300, "shelves": 0})
+    said = [a.text for a in carcass.advice(low)]
+    assert any("только для короткой одежды" in text for text in said)
+    shallow = WARDROBE.model_copy(update={"depth": 450})
+    assert any("плечики встанут косо" in a.text for a in carcass.advice(shallow))
+    tall = WARDROBE.model_copy(update={"height": 2500})
+    assert carcass.rod_top(tall) == 1900  # no higher than a hand reaches, by the norm
+    text = carcass.script(WARDROBE)
+    assert "Part.makeCylinder(12.5, 966, App.Vector(17, 298, 1695.5), App.Vector(1, 0, 0))" in text
+    assert "'Штанга Ø25 × 966 мм'" in text and "bought=True" in text and "item('Штангодержатель', 2)" in text
+    assert "Штанга для одежды на высоте 1708 мм, над ней полка" in carcass.facts(WARDROBE)
+
+
+def test_a_worktop_lies_over_the_fronts_and_its_height_is_checked() -> None:
+    (top,) = [b for b in carcass.boards(KITCHEN) if b.kind == "worktop"]
+    assert top.size == (600, 596, 38) and top.at == (0, -36, 822)  # 20 mm in front of the drawer fronts
+    assert carcass.facts(KITCHEN)[0] == "600 × 860 × 596 мм"
+    assert not any("столешницы" in a.text for a in carcass.advice(KITCHEN))  # 860 is within 850-900
+    high = KITCHEN.model_copy(update={"height": 900})
+    assert any("Для кухни норма — от 850 до 900 мм" in a.text for a in carcass.advice(high))
+    assert "dim((0, 0, 0), (0, 0, 860), side='left')" in carcass.script(KITCHEN)
+
+
+def test_fronts_of_different_kinds_are_not_mixed_in_one_section() -> None:
+    with pytest.raises(ValidationError, match="drawers fill their section"):
+        Carcass(title="Нельзя", width=800, height=800, depth=400, drawers=2, doors=2)
+    with pytest.raises(ValidationError, match="at most one shelf"):
+        Carcass(title="Нельзя", width=800, height=2000, depth=600, rail=True, shelves=3)
+    with pytest.raises(ValueError, match="too shallow"):
+        carcass.boards(Carcass(title="Мелко", width=600, height=800, depth=200, drawers=2))

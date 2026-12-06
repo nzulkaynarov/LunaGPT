@@ -191,6 +191,12 @@ item("Петля накладная", 2, "с доводчиком")
 require("Кромки облицевать кромкой.")
 """,
 }
+RUNS["chest"] = carcass.script(
+    Carcass(title="Комод", width=900, height=850, depth=450, partitions=1, drawers=3, plinth=60, worktop=20)
+)
+RUNS["wardrobe"] = carcass.script(
+    Carcass(title="Шкаф", width=1000, height=2100, depth=600, shelves=1, rail=True, doors=2, holds="clothes")
+)
 RUNS["from_sizes"] = carcass.script(
     Carcass(title="Тумба", width=800, height=850, depth=500, shelves=1, doors=2, plinth=100, holds="dishes")
 )
@@ -392,3 +398,17 @@ def test_a_piece_built_from_sizes_comes_out_whole_with_every_part_findable(
     titles = [sheet["title"] for sheet in paper.passport_sheets]
     assert titles == ["Как это выглядит", "Размеры и что внутри", "Детали для распила"]
     assert [Path(picture).name for picture in paper.pictures] == ["show.png", "show_open.png"]
+
+
+def test_drawers_and_a_rail_come_out_whole_with_every_part_findable(runs: dict[str, tuple[RunResult, Path]]) -> None:
+    for case in ("chest", "wardrobe"):
+        result, root = runs[case]
+        assert result.ok and result.intersections == [] and all(part.valid for part in result.parts), case
+        assert result.paper.not_shown == [] and result.paper.passport_error == "", case
+        assert not (root / result.folder / "show_error.txt").exists(), case
+    chest = {line["name"]: line["quantity"] for line in _drawing(runs, "chest")["specification"]}
+    assert chest["Бок ящика"] == 12 and chest["Стенка ящика"] == 12 and chest["Дно ящика"] == 6
+    assert chest["Фасад ящика"] == 6 and chest["Столешница"] == 1
+    wardrobe = _drawing(runs, "wardrobe")
+    rods = [line for line in wardrobe["specification"] if line["name"].startswith("Штанга")]
+    assert [(line["name"], line["bought"], line["quantity"]) for line in rods] == [("Штанга Ø25 × 966 мм", True, 1)]

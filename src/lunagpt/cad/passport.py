@@ -405,6 +405,10 @@ def sizes(c: Canvas, drawing: dict[str, Any], info: Info, sheet: int, of: int) -
     for view in sorted(views, key=lambda v: bool(v.get("whole", True))):  # a view of the inside letters first
         view["marks"] = [m for m in view["marks"] if m["position"] in names and m["position"] not in lettered]
         lettered |= {m["position"] for m in view["marks"]}
+    given: set[tuple[bool, float]] = set()
+    for view in views:  # a size already given on an earlier view is not repeated: the back view's width
+        view["dims"] = [d for d in view["dims"] if (d["side"] in ("left", "right"), d["value"]) not in given]
+        given |= {(d["side"] in ("left", "right"), d["value"]) for d in view["dims"]}
         eskd.order_rows(view["dims"])
     third = (right - left - 16.0) / 3
     made = [line for line in drawing["specification"] if line["position"] in names]
