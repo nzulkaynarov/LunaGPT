@@ -9,7 +9,7 @@ import re
 import shutil
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -102,6 +102,9 @@ class Project(BaseModel):
     summary: str = ""  # the engineer's one or two sentences about the piece
     assembly: list[str] = Field(default_factory=list)
     versions: list[Version] = Field(default_factory=list)
+    # A piece built from sizes (kinds.Draft, dumped): its kind, the answers so far and the next question.
+    # Such a project has no consultant and no engineer; nothing in it asks a model.
+    piece: dict[str, Any] | None = None
 
     def latest(self) -> Version | None:
         return self.versions[-1] if self.versions else None

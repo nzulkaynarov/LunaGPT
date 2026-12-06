@@ -29,7 +29,7 @@ from aiogram.types import (
 )
 from aiogram.utils.chat_action import ChatActionSender
 
-from lunagpt.assistant import project_llm
+from lunagpt.assistant import piece_desk, project_llm
 from lunagpt.assistant.project_llm import CallFn, Consulted, ModelsDown
 from lunagpt.assistant.telegram import Previews, edit_screen, remove_menu, send_long, send_prompt
 from lunagpt.cad import flow, jobs, naming, store
@@ -48,7 +48,7 @@ BTN_PROJECTS = "🏗 Проекты"
 # a "Что нового" line, which is what tells the family.
 PROJECT_ROLES: tuple[str, ...] = ("owner",)
 PREFIX = "pj"
-PROJECT_PREFIXES = {PREFIX}
+PROJECT_PREFIXES = {PREFIX, piece_desk.PREFIX}
 PAGE_SIZE = 6
 SESSION_IDLE_SECONDS = 30 * 60
 MAX_ATTEMPTS = 3  # how many times the engineer may fix a model the checks refused
@@ -268,6 +268,8 @@ class ProjectDesk:
         self._offers: dict[int, str] = {}  # an offer made during a reply that has not been sent yet
         self._watching: dict[str, asyncio.Task[None]] = {}
         self._tasks: set[asyncio.Task[None]] = set()
+        # A new piece is built from sizes by buttons; the consultant above serves projects begun before.
+        self.pieces = piece_desk.PieceDesk(bot, root, self._spawn)
 
     # ------------------------------------------------------------------ where a message goes
 
@@ -283,11 +285,12 @@ class ProjectDesk:
         return session
 
     def in_session(self, user_id: int) -> bool:
-        return self._session(user_id) is not None
+        return self._session(user_id) is not None or self.pieces.waiting(user_id)
 
     def leave(self, user_id: int) -> None:
         """A tap on the main menu means the person moved on; the project keeps its place."""
         self._sessions.pop(user_id, None)
+        self.pieces.drop(user_id)
 
     def _enter(self, user_id: int, mode: str, project: int | None = None) -> None:
         self._sessions[user_id] = Session(mode=mode, project=project, at=time.monotonic())
@@ -320,7 +323,7 @@ class ProjectDesk:
         keyboard: list[list[InlineKeyboardButton]] = []
         for project in shown:
             status = flow.STATUS_LABELS[flow.situation(project)]
-            size = sizes_text(project.requirements)
+            size = project.summary if project.piece is not None else sizes_text(project.requirements)
             lines.append(f"• {project.title} — {status}" + (f" · {size}" if size else ""))
             keyboard.append([_button(project.title, "o", project.number)])
         if not shown:
@@ -335,7 +338,8 @@ class ProjectDesk:
         keyboard.append(
             [_button(("· " if code == shelf_code else "") + name, "l", code, 0) for code, (_, name) in SHELVES.items()]
         )
-        keyboard.append([_button("➕ Новый проект", "n"), _button("🔎 Найти", "s")])
+        new = InlineKeyboardButton(text="➕ Новая вещь", callback_data=f"{piece_desk.PREFIX}:new")
+        keyboard.append([new, _button("🔎 Найти", "s")])
         return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=keyboard)
 
     async def view(self, member: AssistantMember) -> None:
@@ -387,6 +391,8 @@ class ProjectDesk:
         """A message while this section is waiting for one. False means it was not about the project, so
         the bot answers it as usual; the project is put on pause, never lost."""
         user_id = member.telegram_id
+        if await self.pieces.on_input(member, text):
+            return True
         session = self._session(user_id)
         if session is None:
             return False
@@ -798,6 +804,10 @@ class ProjectDesk:
         if not self.installed:
             await self._edit(callback, NOT_INSTALLED, None)
             return
+        if prefix == piece_desk.PREFIX:
+            self._sessions.pop(user_id, None)
+            await self.pieces.handle(callback, member, args)
+            return
         code = args[0] if args else "l"
         if code == "l":
             shelf = args[1] if len(args) > 1 else "a"
@@ -805,8 +815,13 @@ class ProjectDesk:
             self.leave(user_id)
             await self._edit(callback, *self.library(member, shelf, page))
             return
-        if code in ("n", "s"):
-            mode = "new" if code == "n" else "search"
+        if code in ("n", "st"):  # a new project, also from an old button or an offer in the chat: by sizes
+            self.leave(user_id)
+            await remove_menu(callback)
+            await self.pieces.choose(user_id)
+            return
+        if code == "s":
+            mode = "search"
             self._enter(user_id, mode)
             await remove_menu(callback)
             await send_prompt(self._bot, user_id, PROMPTS[mode], f"{PREFIX}:{CANCEL}")
@@ -816,15 +831,6 @@ class ProjectDesk:
             await remove_menu(callback)
             await self._send(user_id, *self.library(member))
             return
-        if code == "st":
-            seed = self._seeds.take(user_id, args[1] if len(args) > 1 else None)
-            await remove_menu(callback)
-            if seed is None:
-                await self._send(user_id, *self.library(member))
-                return
-            self._enter(user_id, "new")
-            await self.on_input(member, seed.text, seed.image, seed.image_type)
-            return
         number = int(args[1]) if len(args) > 1 and args[1].isdigit() else -1
         project = self._mine(member, number)
         if project is None:
@@ -832,6 +838,10 @@ class ProjectDesk:
             return
         if code == "o":
             self.leave(user_id)
+            if project.piece is not None:
+                message = callback.message if isinstance(callback.message, Message) else None
+                await self.pieces.open(user_id, project, message)
+                return
             await self._edit(callback, card_text(project), moves_keyboard(project))
             return
         if code in (MORE, LESS):

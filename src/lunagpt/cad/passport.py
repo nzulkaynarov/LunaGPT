@@ -515,6 +515,23 @@ def parts(
     c.showPage()
 
 
+def cut_csv(drawing: dict[str, Any]) -> str:
+    """The cut list as a table a saw shop opens in any spreadsheet: the same letters as the passport.
+    Semicolons and a byte order mark, so a Russian Excel reads the columns and the letters."""
+    names = letters(drawing)
+    rows = ["Буква;Деталь;Длина, мм;Ширина, мм;Толщина, мм;Материал;Штук"]
+    for line in drawing["specification"]:
+        if line.get("bought"):
+            continue
+        long, mid, short = line["size_mm"]
+        cells = [
+            names.get(line["position"], ""), line["name"], eskd.number(long), eskd.number(mid), eskd.number(short),
+            line["material"], str(line["quantity"]),
+        ]  # fmt: skip
+        rows.append(";".join(cell.replace(";", ",") for cell in cells))
+    return "\ufeff" + "\r\n".join(rows) + "\r\n"
+
+
 def album(path: Path, drawing: dict[str, Any], info: Info, pictures: list[Path] | None = None) -> list[dict[str, str]]:
     """Write the passport: how it looks, its sizes and what is inside, the cut list."""
     _fonts()
