@@ -16,13 +16,14 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from lunagpt.cad import gate, jobs, naming, sheets, store
+from lunagpt.cad import eskd, gate, jobs, naming, passport, sheets, store
 from lunagpt.cad.dxf_check import outline_problem
 from lunagpt.cad.jobs import (
     BuildJob,
     BuildResult,
     Check,
     Contact,
+    Paper,
     Part,
     ProbeJob,
     ProbeResult,
@@ -160,8 +161,57 @@ def run(root: Path, job: RunJob) -> RunResult:
         if (folder / f"look_{n}.png").exists()
     ]
     shutil.rmtree(folder / "parts", ignore_errors=True)
+    result.paper = Paper(error=built["drawing_error"]) if built.get("drawing_error") else _paper(root, folder, job)
     result.seconds = round(time.monotonic() - started, 1)
     return result
+
+
+def _paper(root: Path, folder: Path, job: RunJob) -> Paper:
+    """The drawings of what was just built. A failure here is reported, not raised: the model stands."""
+    try:
+        drawing = json.loads((folder / "drawing.json").read_text(encoding="utf-8"))
+        info = eskd.Info(
+            title=job.title or "Изделие",
+            code=job.code or "ПР",
+            author=job.author,
+            date=job.date or time.strftime("%d.%m.%y"),
+        )
+        sheets_made, shown = eskd.album(folder / "drawings.pdf", drawing, info)
+        pictures = eskd.rasterize(folder / "drawings.pdf", folder)
+    except Exception as exc:
+        logger.exception("drawings of run %s failed", job.id)
+        return Paper(error=f"{type(exc).__name__}: {exc}"[:300])
+    lines = drawing["specification"]
+    names = {line["position"]: line["name"] for line in lines}
+    own = {s["detail_of"] for s in drawing["sheets"] if "detail_of" in s} | {d["position"] for d in drawing["details"]}
+    paper = Paper(
+        file=str((folder / "drawings.pdf").relative_to(root)),
+        pages=[str(picture.relative_to(root)) for picture in pictures],
+        sheets=sheets_made,
+        positions=len(lines),
+        not_shown=[f"{position} {name}" for position, name in names.items() if position not in shown],
+        drawn=[f"{position} {names[position]}" for position in sorted(own)],
+        plain=sum(not line["drawn"] for line in lines),
+    )
+    shots = [folder / name for name in PICTURES if (folder / name).is_file()]
+    paper.pictures = [str(shot.relative_to(root)) for shot in shots]
+    try:
+        card = passport.Info(
+            title=job.title or "Изделие",
+            facts=job.facts,
+            notes=job.notes,
+            author=job.author,
+            date=job.date or time.strftime("%d.%m.%y"),
+        )
+        paper.passport_sheets = passport.album(folder / "passport.pdf", drawing, card, shots)
+        paper.passport = str((folder / "passport.pdf").relative_to(root))
+    except Exception as exc:
+        logger.exception("the passport of run %s failed", job.id)
+        paper.passport_error = f"{type(exc).__name__}: {exc}"[:300]
+    return paper
+
+
+PICTURES = ("show.png", "show_open.png")
 
 
 PROBE_TIMEOUT_SECONDS = 60

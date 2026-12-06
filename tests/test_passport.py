@@ -1,0 +1,144 @@
+"""The passport sheet: the same facts as the strict set, told for someone who is not an engineer."""
+
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+from pypdf import PdfReader
+
+from lunagpt.cad import passport
+
+SQUARE = [[[0, 0], [1200, 0], [1200, 2000], [0, 2000], [0, 0]]]
+
+
+def view(look: str, size: tuple[float, float], title: str, dims: list[dict[str, Any]]) -> dict[str, Any]:
+    fill = {"color": [0.45, 0.5, 0.3], "outer": [[0, 0], [size[0], 0], [size[0], size[1]], [0, size[1]]], "holes": []}
+    return {
+        "look": look, "title": title, "size": list(size), "visible": SQUARE, "hidden": [], "dims": dims,
+        "labels": [], "marks": [{"position": 1, "at": [8, 450]}], "whole": True, "fills": [fill],
+    }  # fmt: skip
+
+
+def line(position: int, name: str, material: str, color: tuple[float, float, float], **more: Any) -> dict[str, Any]:
+    base = {
+        "position": position, "name": name, "material": material, "color": list(color), "quantity": 2,
+        "size_mm": [2000.0, 396.0, 16.0], "bought": False, "drawn": False, "outline": "rectangle",
+    }  # fmt: skip
+    return {**base, **more}
+
+
+DRAWING: dict[str, Any] = {
+    "sheets": [
+        {
+            "title": "Общий вид",
+            "views": [
+                view("front", (1200, 2000), "Вид спереди", [
+                    {"a": [0, 0], "b": [1200, 0], "side": "below", "row": 0, "value": 1200.0},
+                    {"a": [0, 0], "b": [0, 2000], "side": "left", "row": 0, "value": 2000.0},
+                ]),
+                view("left", (416, 2000), "Вид сбоку", [
+                    {"a": [0, 0], "b": [416, 0], "side": "below", "row": 0, "value": 416.0}
+                ]),
+            ],
+        }
+    ],
+    "specification": [
+        line(1, "Боковина", "ЛДСП 16 мм", (0.82, 0.71, 0.55)),
+        line(2, "Полка", "ЛДСП 16 мм", (0.82, 0.71, 0.55)),
+        line(3, "Дверь", "ЛДСП 16 мм", (0.45, 0.5, 0.3)),
+        line(4, "Задняя стенка", "ХДФ 4 мм", (0.93, 0.93, 0.9)),
+        line(5, "Ножка", "пластик", (0.1, 0.1, 0.1), bought=True, quantity=4),
+    ],
+    "items": [{"name": "Петля накладная", "quantity": 4, "note": "число уточнить"}],
+    "requirements": [],
+    "details": [],
+}  # fmt: skip
+INFO = passport.Info(
+    title="Шкаф для книг", facts=["1200 × 2000 × 416 мм", "Полок: 8, между ними 365 мм"], author="Автор",
+    date="05.12.2026",
+    notes=[
+        "Полка 576 мм под «книги» прогнётся: для плиты 16 мм предел около 560 мм. Добавьте перегородку.",
+        "Вещь высокая: прикрепите её к стене, чтобы не опрокинулась. Это совет, а не норма.",
+    ],
+)  # fmt: skip
+
+
+def picture(path: Path, shade: int = 170) -> Path:
+    Image.new("RGB", (300, 300), (200, 190, shade)).save(path)
+    return path
+
+
+def pages_of(path: Path) -> list[str]:
+    """The words of every page, with wrapped lines joined: a warning is found wherever it broke."""
+    return [" ".join(page.extract_text().split()) for page in PdfReader(str(path)).pages]
+
+
+def test_materials_are_listed_once_per_colour_with_what_is_made_of_them() -> None:
+    listed = passport.materials(DRAWING)
+    assert [(m["name"], m["parts"]) for m in listed] == [
+        ("ЛДСП 16 мм", ["боковина", "полка"]), ("ЛДСП 16 мм", ["дверь"]), ("ХДФ 4 мм", ["задняя стенка"]),
+    ]  # fmt: skip
+    assert listed[0]["color"] != listed[1]["color"]  # the same board in two colours is two lines
+    assert passport.shopping(DRAWING) == ["Ножка — 4 шт.", "Петля накладная — 4 шт. (число уточнить)"]
+    assert passport.letters(DRAWING) == {1: "А", 2: "Б", 3: "В", 4: "Г"}  # what is bought gets no letter
+
+
+def test_the_passport_shows_the_piece_then_its_sizes_and_inside_then_the_cut_list(tmp_path: Path) -> None:
+    shots = [picture(tmp_path / "show.png"), picture(tmp_path / "show_open.png", shade=90)]
+    pages = passport.album(tmp_path / "passport.pdf", DRAWING, INFO, shots)
+    assert [page["title"] for page in pages] == ["Как это выглядит", "Размеры и что внутри", "Детали для распила"]
+    assert pages[1]["scale"] == "1:25"
+    reader = PdfReader(str(tmp_path / "passport.pdf"))
+    assert [round(float(v) / 72 * 25.4) for v in reader.pages[0].mediabox[2:]] == [297, 210]  # landscape A4
+    assert len(reader.pages[0].images) == 2  # the piece as it stands and as it is used
+    look, sizes, cut = pages_of(tmp_path / "passport.pdf")
+    for expected in ("Шкаф для книг", "Как это выглядит", "Что это", "Полок: 8", "Материалы", "— дверь", "Лист 1 из 3"):
+        assert expected in look, expected
+    assert "визуализация модели, а не фотография" in look
+    for expected in (
+        "Размеры и что внутри", "Вид спереди", "Вид сбоку", "2000", "416", "Детали", "Боковина — 2 шт.",
+        "Что купить", "Петля накладная — 4 шт.", "Обратите внимание", "Добавьте перегородку.",
+        "Это совет, а не норма.", "1:25", "Перед распилом сверьте размеры на месте", "Лист 2 из 3",
+    ):  # fmt: skip
+        assert expected in sizes, expected
+    for expected in ("Детали для распила", "Длина", "Толщина", "Задняя стенка", "ХДФ 4 мм", "Что купить", "Ножка"):
+        assert expected in cut, expected
+    assert "без припуска" in cut and "Лист 3 из 3" in cut
+    for jargon in ("Сборочный чертёж", "Разраб.", "Н. контр.", "Утв.", "БЧ", "Размеры для справок", "Поз."):
+        assert all(jargon not in text for text in (look, sizes, cut)), jargon
+
+
+def test_every_warning_is_printed_whole_however_many_there_are(tmp_path: Path) -> None:
+    many = passport.Info(
+        title="Шкаф", notes=[f"Предупреждение номер {n}: проверьте это место заранее." for n in range(1, 7)]
+    )
+    passport.album(tmp_path / "passport.pdf", DRAWING, many, None)
+    sizes = pages_of(tmp_path / "passport.pdf")[0]
+    assert all(f"номер {n}" in sizes for n in range(1, 7))
+
+
+def test_a_passport_without_pictures_or_warnings_still_goes_out(tmp_path: Path) -> None:
+    pages = passport.album(tmp_path / "passport.pdf", DRAWING, passport.Info(title="Полка"), None)
+    assert [page["title"] for page in pages] == ["Размеры и что внутри", "Детали для распила"]
+    text = pages_of(tmp_path / "passport.pdf")[0]
+    assert "Обратите внимание" not in text and "Лист 1 из 2" in text
+
+
+def test_a_long_cut_list_runs_onto_more_sheets(tmp_path: Path) -> None:
+    long = dict(DRAWING, specification=[line(n, f"Деталь {n}", "ЛДСП 16 мм", (0.8, 0.7, 0.5)) for n in range(1, 41)])
+    pages = passport.album(tmp_path / "passport.pdf", long, passport.Info(title="Кухня"), None)
+    assert [page["title"] for page in pages].count("Детали для распила") == 3
+    texts = pages_of(tmp_path / "passport.pdf")
+    assert "Деталь 40" in texts[-1] and "Остальные — на листе «Детали»." in texts[0]
+
+
+def test_a_size_given_on_one_view_is_not_repeated_on_the_next(tmp_path: Path) -> None:
+    again = dict(DRAWING)
+    back = view("back", (1200, 2000), "Вид сзади", [
+        {"a": [0, 0], "b": [1200, 0], "side": "below", "row": 0, "value": 1200.0},
+        {"a": [0, 0], "b": [0, 2000], "side": "left", "row": 0, "value": 2000.0},
+    ])  # fmt: skip
+    again["sheets"] = [{"title": "Общий вид", "views": [*DRAWING["sheets"][0]["views"], back]}]
+    passport.album(tmp_path / "passport.pdf", again, passport.Info(title="Шкаф"), None)
+    sizes = pages_of(tmp_path / "passport.pdf")[0]
+    assert sizes.count("1200") == 1 and sizes.count("2000") == 1 and "Вид сзади" in sizes

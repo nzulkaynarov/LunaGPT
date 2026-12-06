@@ -106,6 +106,14 @@ class RunJob(BaseModel):
     kind: Literal["run"] = "run"
     id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
     script: str
+    # What the title blocks of the drawings say.
+    title: str = ""
+    author: str = ""
+    code: str = ""
+    date: str = ""  # ДД.ММ.ГГ where the person is; the worker's own clock runs on UTC
+    # What the passport for people says beside the pictures: the piece in a few lines, and warnings.
+    facts: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
     created: float = Field(default_factory=time.time)
 
 
@@ -143,6 +151,23 @@ class ProbeResult(BaseModel):
     error: str = ""
 
 
+class Paper(BaseModel):
+    """The drawings a run produced from its model, and what they leave unsaid."""
+
+    file: str = ""  # the PDF, as a path inside the projects folder
+    pages: list[str] = Field(default_factory=list)  # its pages as pictures
+    sheets: list[dict[str, str]] = Field(default_factory=list)  # what each page is: document, title, scale
+    positions: int = 0  # lines of the specification
+    not_shown: list[str] = Field(default_factory=list)  # positions no view lets a maker find
+    drawn: list[str] = Field(default_factory=list)  # parts that have a drawing of their own
+    plain: int = 0  # positions that need none: plain rectangles and discs
+    error: str = ""  # the model is fine but its drawings could not be made
+    passport: str = ""  # the sheets for people, as a path inside the projects folder
+    passport_sheets: list[dict[str, str]] = Field(default_factory=list)
+    passport_error: str = ""  # the strict set stands even when the passport could not be made
+    pictures: list[str] = Field(default_factory=list)  # the piece in a room: as it stands, and in use
+
+
 class RunResult(BaseModel):
     job: str
     ok: bool  # the script ran and showed something; whether it is what was asked is for the checker
@@ -152,6 +177,7 @@ class RunResult(BaseModel):
     intersections: list[str] = Field(default_factory=list)
     pairs_checked: bool = True
     looks: list[str] = Field(default_factory=list)  # pictures, as paths inside the projects folder
+    paper: Paper = Field(default_factory=Paper)
     folder: str = ""  # the scratch folder, inside the projects folder
     seconds: float = 0.0
 

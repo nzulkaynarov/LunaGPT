@@ -59,7 +59,10 @@ async def one(name: str, contract: Contract, root: Path, out: Path) -> Row:
         return await engineer.gateway(model, messages, tools, meta, max_tokens, timeout, costs.append)
 
     async def run(script: str):  # type: ignore[no-untyped-def]
-        return await runner.run_script(root, script)
+        return await runner.run_script(root, script, title=contract.title, author="Набор заданий", code="Т")
+
+    def pages(result):  # type: ignore[no-untyped-def]
+        return runner.pages_of(root, result)
 
     async def probe(folder: str, script: str) -> str:
         measured = await runner.probe_script(root, folder, script)
@@ -71,13 +74,16 @@ async def one(name: str, contract: Contract, root: Path, out: Path) -> Row:
         "tags": ["client:luna-assistant", "feature:cad-bench"],
     }
     started = time.monotonic()
-    outcome = await engineer.design(call, contract, run, meta, probe=probe)
+    outcome = await engineer.design(call, contract, run, meta, probe=probe, pages=pages)
     row = Row(name, outcome, time.monotonic() - started, sum(costs))
     folder = out / name
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "model.py").write_text(outcome.script, encoding="utf-8")
     for index, look in enumerate(outcome.looks, start=1):
         (folder / f"look_{index}.png").write_bytes(look)
+    paper = outcome.result.paper if outcome.result else None
+    if paper is not None and paper.file:
+        (folder / "drawings.pdf").write_bytes((root / paper.file).read_bytes())
     report = {
         "title": contract.title,
         "accepted": outcome.accepted,
@@ -95,6 +101,7 @@ async def one(name: str, contract: Contract, root: Path, out: Path) -> Row:
         "cost_usd": round(row.cost, 4),
         "overall_mm": outcome.result.overall_mm if outcome.result else {},
         "parts": len(outcome.result.parts) if outcome.result else 0,
+        "drawings": paper.model_dump(exclude={"file", "pages"}) if paper is not None else {},
     }
     (folder / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     print(" | ".join(row.cells), flush=True)
