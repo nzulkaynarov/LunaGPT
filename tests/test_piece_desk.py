@@ -1,0 +1,287 @@
+"""A piece from sizes in Luna's chat: what to make, three sizes, a few taps, the picture, the passport.
+Telegram is a fake and the CAD worker is a stand-in that answers with files; no model is asked."""
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from telegram_fakes import fake_bot, last_sent, pressed
+
+from lunagpt.assistant import piece_desk
+from lunagpt.assistant.project_desk import ProjectDesk
+from lunagpt.cad import jobs, kinds, store
+from lunagpt.cad.carcass import Carcass
+from lunagpt.cad.jobs import Paper, RunJob, RunResult
+from lunagpt.models import AssistantMember
+
+OWNER = 7
+DRAWING = {
+    "sheets": [],
+    "details": [],
+    "items": [],
+    "specification": [
+        {"position": 1, "name": "Боковина", "material": "ЛДСП 16 мм, дуб светлый", "size_mm": [2100.0, 396.0, 16.0],
+         "quantity": 2, "bought": False},
+        {"position": 2, "name": "Ручка", "material": "металл", "size_mm": [160.0, 26.0, 12.0], "quantity": 2,
+         "bought": True},
+    ],
+}  # fmt: skip
+
+
+def member(telegram_id: int = OWNER) -> AssistantMember:
+    return AssistantMember(telegram_id=telegram_id, name="Мария", role="owner")
+
+
+def titles(markup: Any) -> list[str]:
+    return [b.text for row in markup.inline_keyboard for b in row]
+
+
+class World:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.bot = fake_bot()
+        self.bot.send_photo = AsyncMock()
+        self.bot.send_document = AsyncMock()
+        self.bot.send_chat_action = AsyncMock()
+        self.bot.delete_message = AsyncMock()
+        self.bot.send_message = AsyncMock(return_value=MagicMock(message_id=500))
+        self.desk = ProjectDesk(
+            self.bot, root, call=AsyncMock(), count=AsyncMock(), may_ask=AsyncMock(return_value=True)
+        )
+        self.built: list[RunJob] = []
+        self.fail = False
+        jobs.prepare(root)
+        jobs.beat(root)
+
+    async def settle(self) -> None:
+        """The stand-in worker answers every run with the files a real one leaves."""
+        for _ in range(400):
+            job = jobs.claim(self.root)
+            if job is not None:
+                assert isinstance(job, RunJob)
+                self.built.append(job)
+                folder = jobs.work_dir(self.root, job.id)
+                folder.mkdir(parents=True, exist_ok=True)
+                for name, data in (
+                    ("passport.pdf", b"%PDF-1.4"),
+                    ("show.png", b"\x89PNG"),
+                    ("show_open.png", b"\x89PNG"),
+                ):
+                    (folder / name).write_bytes(data)
+                (folder / "drawing.json").write_text(json.dumps(DRAWING), encoding="utf-8")
+                paper = Paper(passport=str((folder / "passport.pdf").relative_to(self.root)))
+                result = RunResult(job=job.id, ok=not self.fail, folder=str(folder.relative_to(self.root)), paper=paper)
+                jobs.finish(self.root, result)
+            pending = [t for t in self.desk._tasks if not t.done()]
+            if job is None and not pending:
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("the desk did not come to rest")
+
+    async def press(self, markup: Any, text: str, caption: str | None = None) -> MagicMock:
+        _, prefix, args = pressed(markup, text)
+        callback = MagicMock(spec=CallbackQuery)
+        callback.message = MagicMock(
+            spec=Message, text=None if caption is not None else "экран", caption=caption, message_id=900,
+            edit_text=AsyncMock(), edit_reply_markup=AsyncMock(), edit_caption=AsyncMock(), delete=AsyncMock(),
+        )  # fmt: skip
+        await self.desk.handle(callback, member(), prefix, args)
+        await self.settle()
+        return callback
+
+    def screen(self, callback: MagicMock) -> tuple[str, InlineKeyboardMarkup]:
+        """What a redrawn screen shows now."""
+        call = callback.message.edit_text.call_args
+        return str(call.args[0]), call.kwargs["reply_markup"]
+
+    def photo(self) -> tuple[str, InlineKeyboardMarkup]:
+        call = self.bot.send_photo.call_args
+        return str(call.kwargs["caption"]), call.kwargs["reply_markup"]
+
+    def project(self, number: int = 1) -> store.Project:
+        return next(p for p in store.projects(self.root) if p.number == number)
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> World:
+    return World(tmp_path)
+
+
+async def walk(w: World, kind: str, *answers: str) -> MagicMock:
+    """From the projects list: «➕ Новая вещь», the kind, then one button per answer."""
+    callback = await w.press(w.desk.library(member())[1], "➕ Новая вещь")
+    text, markup = w.screen(callback)
+    assert text == piece_desk.CHOOSE
+    callback = await w.press(markup, kind)
+    for answer in answers:
+        callback = await w.press(w.screen(callback)[1], answer)
+    return callback
+
+
+async def test_a_wardrobe_from_sizes_to_its_passport(world: World) -> None:
+    w = world
+    callback = await walk(w, "🚪 Шкаф с дверями", "800")
+    text, markup = w.screen(callback)
+    assert text.startswith("🚪 Шкаф с дверями · 2 из 9") and "📏 Высота, мм?" in text
+    callback = await w.press(markup, "✍️ Другая")  # a size of one's own is typed
+    callback.message.delete.assert_awaited()  # the question gives way to the prompt
+    prompt, _ = last_sent(w.bot)
+    assert prompt == piece_desk.TYPE_SIZE and w.desk.in_session(OWNER)
+    assert await w.desk.on_input(member(), "два метра")
+    assert "😿 Нужно число в миллиметрах, например 900." in last_sent(w.bot)[0]  # asked again, with why
+    assert await w.desk.on_input(member(), "210 см")
+    w.bot.delete_message.assert_awaited()  # the answered prompt goes away
+    text, markup = last_sent(w.bot)
+    assert "📏 Глубина, мм?" in text and not w.desk.in_session(OWNER)
+    callback = await w.press(markup, "400")
+    for answer in ("1", "4", "2", "📚 Книги", "Дуб светлый", "Олива"):
+        callback = await w.press(w.screen(callback)[1], answer)
+    # Described: the piece is built and shown with what goes against a norm, and the question.
+    (job,) = w.built
+    spec = Carcass(**w.project().piece["settings"])  # type: ignore[index]
+    assert (spec.width, spec.height, spec.depth, spec.partitions, spec.shelves, spec.doors) == (800, 2100, 400, 0, 4, 2)
+    assert spec.material == "ЛДСП 16 мм, дуб светлый" and spec.door_material == "ЛДСП 16 мм, олива"
+    assert job.title == "Шкаф с дверями" and job.author == "Мария" and job.code == "P001"
+    caption, markup = w.photo()
+    assert caption.startswith("🚪 Шкаф с дверями\n800 × 2100 × 416 мм")
+    assert "⚠️ Полка 768 мм под «книги» прогнётся" in caption and "⚠️ Вещь высокая" in caption
+    assert caption.endswith("Собираем так?") and titles(markup) == ["✅ Делаем", "✏️ Изменить", "← Проекты"]
+    project = w.project()
+    assert project.status == "brief" and project.summary == "800 × 2100 × 416 мм"
+    assert (store.version_path(w.root, project.id, 1) / "P001-shkaf-s-dveryami_v01_passport.pdf").is_file()
+
+    done = await w.press(markup, "✅ Делаем", caption=caption)
+    assert done.message.edit_caption.call_args.kwargs["caption"].endswith("✅ Делаем")  # the buttons go
+    document = w.bot.send_document.call_args
+    assert document.kwargs["caption"].startswith("📄 Паспорт «Шкаф с дверями»")
+    assert titles(document.kwargs["reply_markup"]) == ["📋 Таблица для распила", "🧬 Похожую", "← Проекты"]
+    assert w.project().status == "done" and w.project().versions[0].approved
+
+    await w.press(document.kwargs["reply_markup"], "📋 Таблица для распила")
+    table = w.bot.send_document.call_args.args[1]
+    text = table.data.decode("utf-8")
+    assert table.filename == "P001-shkaf-s-dveryami_v01_raskroy.csv"
+    assert text.startswith("﻿Буква;Деталь;Длина, мм") and "А;Боковина;2100;396;16;ЛДСП 16 мм, дуб светлый;2" in text
+    assert "Ручка" not in text  # bought, not sawn
+
+    # The list shows it finished, with its size; it opens as its picture and what can be done with it.
+    lines, library = w.desk.library(member(), "d")
+    assert "• Шкаф с дверями — ✅ готов · 800 × 2100 × 416 мм" in lines
+    await w.press(library, "Шкаф с дверями")
+    caption, markup = w.photo()
+    assert titles(markup) == ["📄 Паспорт", "✏️ Изменить", "🧬 Похожую", "📥 В архив", "← Проекты"]
+
+
+async def test_changing_one_thing_asks_only_about_it_and_builds_a_new_version(world: World) -> None:
+    w = world
+    await walk(w, "📚 Стеллаж", "800", "1800", "300", "2", "4", "📚 Книги", "Белый")
+    caption, markup = w.photo()
+    callback = await w.press(markup, "✏️ Изменить", caption=caption)
+    text, change = last_sent(w.bot)
+    assert text == "✏️ Что поменять в «Стеллаж»?" and titles(change) == [
+        "📏 Размеры",
+        "🗂 Внутри",
+        "🎨 Цвета",
+        "← Проекты",
+    ]
+    callback = await w.press(change, "🎨 Цвета")
+    text, markup = w.screen(callback)
+    assert "🎨 Цвет корпуса?" in text and "1 из 1" in text  # a shelf unit has no fronts to colour
+    await w.press(markup, "Орех")
+    project = w.project()
+    assert [v.number for v in store.built_versions(project)] == [1, 2] and len(w.built) == 2
+    assert project.piece["settings"]["material"] == "ЛДСП 16 мм, орех"  # type: ignore[index]
+    assert kinds.current(kinds.Draft.load(project.piece)) is None  # type: ignore[arg-type]
+
+
+async def test_a_similar_piece_starts_from_the_answers_given(world: World) -> None:
+    w = world
+    await walk(w, "🗄 Комод", "900", "850", "450", "2", "3", "Белый", "Серо-голубой")
+    document_markup = None
+    caption, markup = w.photo()
+    await w.press(markup, "✅ Делаем", caption=caption)
+    document_markup = w.bot.send_document.call_args.kwargs["reply_markup"]
+    await w.press(document_markup, "🧬 Похожую")
+    text, markup = last_sent(w.bot)
+    assert text == "🧬 «Комод — вариант» — новый проект на основе «Комод». Что поменяем?"
+    await w.press(markup, "Ничего — собрать")
+    copy = w.project(2)
+    assert copy.based_on is not None and copy.based_on.title == "Комод" and len(store.built_versions(copy)) == 1
+    assert w.built[-1].title == "Комод — вариант"
+
+
+async def test_answers_are_kept_when_the_worker_is_away_or_the_sizes_cannot_be_built(world: World) -> None:
+    w = world
+    (w.root / jobs.QUEUE / jobs.HEARTBEAT).unlink()
+    await walk(w, "📺 Тумба", "1200", "500", "400", "1", "1", "2", "Белый", "Как корпус")
+    text, markup = last_sent(w.bot)
+    assert text == piece_desk.AWAY and titles(markup) == ["🔁 Собрать", "← Проекты"] and w.built == []
+    jobs.beat(w.root)
+    await w.press(markup, "🔁 Собрать")
+    assert len(w.built) == 1 and w.photo()[0].startswith("📺 Тумба")
+
+    callback = await walk(w, "🗄 Комод", "600")
+    await w.press(w.screen(callback)[1], "✍️ Другая")
+    assert await w.desk.on_input(member(), "400")  # too low for five drawers
+    callback = await w.press(last_sent(w.bot)[1], "400")
+    for answer in ("1", "5", "Белый", "Как корпус"):
+        callback = await w.press(w.screen(callback)[1], answer)
+    text, markup = last_sent(w.bot)
+    assert "😿 Ящики выходят слишком низкими" in text and "🗂 Внутри" in titles(markup)
+
+
+async def test_a_build_that_fails_says_so_with_a_way_on(world: World) -> None:
+    w = world
+    w.fail = True
+    await walk(w, "🍳 Кухонная тумба", "600", "860", "560", "3", "Белый", "Олива")
+    text, markup = last_sent(w.bot)
+    assert text.startswith("😿 Собрать не получилось: модель не собралась") and "🔁 Собрать" in titles(markup)
+    spec = Carcass(**w.project().piece["settings"])  # type: ignore[index]
+    assert spec.height == 822 and spec.worktop == 38  # the height asked was to the worktop's top
+
+
+async def test_someone_elses_piece_cannot_be_touched(world: World) -> None:
+    w = world
+    other = store.create(w.root, "Чужой комод", 99)
+    other.piece = kinds.start("chest").dump()
+    store.save(w.root, other)
+    callback = MagicMock(spec=CallbackQuery)
+    callback.message = MagicMock(spec=Message, text="x", edit_text=AsyncMock())
+    await w.desk.handle(callback, member(), piece_desk.PREFIX, ["ok", str(other.number)])
+    assert callback.message.edit_text.call_args.args[0] == piece_desk.NOT_YOURS
+
+
+# ----------------------------------------------------------------- the questions themselves
+
+
+def test_every_kind_answered_with_its_first_buttons_makes_a_sound_piece() -> None:
+    for code, kind in kinds.KINDS.items():
+        draft = kinds.start(code)
+        while (step := kinds.current(draft)) is not None:
+            options = kinds.question(draft).options
+            kinds.answer(
+                draft, options[min(1, len(options) - 2)][1] if step in ("width", "height", "depth") else options[0][1]
+            )
+        spec = kinds.piece(draft)
+        assert spec.title == kind.title, code
+
+
+def test_sizes_are_read_the_way_people_write_them() -> None:
+    assert [kinds.number(text, "width") for text in ("900", "90 см", "0,9 м", " 1200мм ")] == [900, 900, 900, 1200]
+    with pytest.raises(ValueError, match="Нужно от 200 до 3000 мм"):
+        kinds.number("5000", "width")
+    with pytest.raises(ValueError, match="Нужно число"):
+        kinds.number("широкий", "width")
+
+
+def test_the_buttons_prefix_belongs_to_no_other_feature() -> None:
+    from lunagpt.assistant import bot, people
+
+    assert piece_desk.PREFIX not in people.PEOPLE_PREFIXES  # "pc" is the people section's: a press went astray
+    assert bot.LunaBot._callback_allowed("owner", piece_desk.PREFIX) and not bot.LunaBot._callback_allowed(
+        "kid", piece_desk.PREFIX
+    )
