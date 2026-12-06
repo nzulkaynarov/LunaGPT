@@ -161,13 +161,13 @@ async def test_from_words_to_the_final_with_the_checker_report_and_files(world: 
     assert project.status == "sketch" and project.versions[0].stage == "sketch" and project.job is None
     await w.press(sketch, "✅ Делаем", caption=caption)
     caption, done = w.photo()
-    assert caption.startswith("✅ «Письменный стол» готов") and "все 5 пунктов ✅" in caption
+    assert caption.startswith("✅ «Письменный стол» готов") and "все 6 пунктов ✅" in caption
     assert "Нельзя: сидеть на столе" in caption
     assert titles(done)[:4] == ["📄 Паспорт", "📐 Чертежи", "📋 Распил", "✏️ Изменить"]
     assert w.checker_calls == 1 and len(w.runs) == 3  # the final's run, then once more with the passport words
     project = w.project()
     assert project.status == "done" and project.versions[-1].stage == "final" and project.versions[-1].approved
-    assert project.report["met"] == 5 and project.assembly == ["1. Собрать подстолье", "2. Прикрутить ножки"]
+    assert project.report["met"] == 6 and project.assembly == ["1. Собрать подстолье", "2. Прикрутить ножки"]
     for button, name in (("📄 Паспорт", ".pdf"), ("📐 Чертежи", "_chertezhi.pdf"), ("📋 Распил", "_raskroy.csv")):
         await w.press(done, button, caption=caption)
         assert w.bot.send_document.call_args.args[1].filename.endswith(name)
@@ -271,7 +271,7 @@ async def test_a_checker_that_does_not_confirm_everything_is_said_plainly(world:
     await w.press(sketch, "✅ Делаем", caption=caption)
     caption, _ = w.photo()
     assert caption.startswith("⚠️ «Письменный стол»: документы готовы, но проверка подтвердила не всё")
-    assert "⚠️ Подтверждено 2 из 5" in caption and "• Габариты 1200" in caption  # the kernel's two stand
+    assert "⚠️ Подтверждено 3 из 6" in caption and "• Габариты 1200" in caption  # the kernel's two stand
     assert w.checker_calls == engineer.MAX_REVIEWS + 1  # every refusal went back to the engineer first
 
 

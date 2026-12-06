@@ -269,10 +269,11 @@ def _handle(
     upright: bool,
     hinge: Literal["", "left", "right"] = "",
     group: str = "",
+    flush: bool = False,
 ) -> list[Board]:
     """A handle centred on (x, z) in front of the face: a bar, upright on a door and across a drawer, or
-    a round knob; none for push-to-open fronts."""
-    front = -_proud(spec)
+    a round knob; none for push-to-open fronts. `flush` puts it on the front itself, not on its frame."""
+    front = -spec.board if flush else -_proud(spec)
     if spec.handle == "none":
         return []
     if spec.handle == "knob":
@@ -317,10 +318,16 @@ def _drawers(spec: Carcass) -> list[Board]:
                 f"Фасад ящика {number}", (right - left, t, face_h), (left, -t, fz), board, "front", group=group
             )
             out.append(face)
-            out += _frame(spec, face, f"Рамка ящика {number}")
+            frame = _frame(spec, face, f"Рамка ящика {number}")
+            out += frame
+            # A centred handle sits on the front itself, inside its frame or where no frame fitted;
+            # set in front of the frame's face it would hang in the air.
+            reach = KNOB_MM[0] if spec.handle == "knob" else HANDLE_MM[2]
+            inside = not frame or reach <= right - left - 2 * FRAME_MM[0] - 2 * DOOR_GAP_MM
             out += _handle(
-                spec, f"Ручка ящика {number}", (left + right) / 2, fz + face_h / 2, upright=False, group=group
-            )
+                spec, f"Ручка ящика {number}", (left + right) / 2, fz + face_h / 2, upright=False, group=group,
+                flush=inside,
+            )  # fmt: skip
     return out
 
 
@@ -345,6 +352,56 @@ def facts(spec: Carcass) -> list[str]:
     if spec.plinth:
         out.append(f"Цоколь {spec.plinth:g} мм")
     return out
+
+
+TALL_MM = 1500.0  # higher than this, furniture is fixed to the wall (practice; no norm was found)
+
+
+def assembly(every: list[Board], height: float, hung: bool = False) -> list[str]:
+    """How to put the boards together, in the order a person does it at home, from what is there: the
+    same steps for one cabinet and for a wall of them. Plain words; the parts by their names."""
+    kinds = {board.kind for board in every}
+    names = " ".join(board.name.lower() for board in every)
+    steps = [
+        "Закажи в цеху распил и кромку по листу «Детали для распила»; попроси подписать детали буквами.",
+        "Собери корпус: боковины (стойки) с дном и крышкой — на конфирматы или эксцентрики, по разметке "
+        "из листа «Размеры и что внутри».",
+    ]
+    if "перегородка" in names:
+        steps.append("Поставь перегородки между дном и крышкой, проверь, что они стоят вертикально.")
+    if "back" in kinds:
+        steps.append(
+            "Проверь, что диагонали корпуса равны, и прибей заднюю стенку гвоздиками или скобами через "
+            "100–150 мм: она держит корпус ровным."
+        )
+    if "цоколь" in names:
+        steps.append("Прикрути цоколь снизу, выставь корпус по уровню.")
+    if "полка" in names:
+        steps.append("Вставь полкодержатели на нужной высоте и положи полки.")
+    if "rail" in kinds:
+        steps.append("Закрепи штангу на штангодержателях.")
+    if "drawer" in kinds:
+        steps.append(
+            "Прикрути направляющие к боковинам, собери ящики, вставь их и прикрути фасады с зазором 2–3 мм "
+            "между соседними."
+        )
+    if "door" in kinds:
+        steps.append("Засверли в дверях чашки под петли (∅35 мм), повесь двери и выставь зазоры регулировкой петель.")
+    if "frame" in kinds:
+        steps.append("Приклей рамки на фасады до того, как вешать их.")
+    if "handle" in kinds:
+        steps.append("Прикрути ручки по разметке.")
+    if "worktop" in kinds:
+        steps.append("Положи столешницу и прикрути её снизу через крышки тумб саморезами нужной длины.")
+    if "seat" in kinds:
+        steps.append("Прикрути сиденье снизу саморезами.")
+    if "hook" in kinds:
+        steps.append("Прикрути крючки.")
+    if hung:
+        steps.append("Повесь верхние шкафы на навесы и монтажную шину, выставь их по уровню.")
+    if height > TALL_MM or hung:
+        steps.append("Прикрепи мебель к стене уголками или анкерами: высокая вещь может упасть.")
+    return steps
 
 
 def shelf_limit(spec: Carcass, holds: Holds | None = None) -> float | None:

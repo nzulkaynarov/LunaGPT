@@ -13,6 +13,7 @@ unfinished. What the person is shown is the checker's report, including what was
 import base64
 import json
 import logging
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -143,6 +144,9 @@ ENGINEER_PROMPT = """Ты инженер-конструктор. Тебе даю
 отливается или печатается целиком, — одна деталь: слей части через fuse. Сварное, склеенное, сбитое изделие \
 собирают из отдельно нарезанных заготовок: каждая заготовка — своя деталь, не сливай их.
 - Детали не должны проходить друг сквозь друга: в жизни так не бывает.
+- Ни одна деталь не висит в воздухе: каждая касается другой детали, пола или стены за изделием (зазор до \
+3 мм допустим). Ядро называет висящие в floating_parts_held_by_nothing. Ящик стоит на направляющих — \
+построй их или рейки, на которых он едет.
 - Размеры держи в переменных в начале скрипта.
 - Цвет и материал задавай такими, как в договоре: по ним изделие узнают на картинке.
 
@@ -316,6 +320,7 @@ VERDICT_TOOL = {
     },
 }
 NO_INTERSECTIONS = "Детали не проходят друг сквозь друга"
+HELD = "Каждая деталь держится: касается другой детали, пола или стены"
 SOUND = "Геометрия каждой детали цельная и без ошибок"
 # Documentation is part of every piece that someone will make: the checker judges these on the sheets...
 DOC_POINTS = [
@@ -370,7 +375,9 @@ def facts(result: RunResult) -> str:
         "part_count": len(result.parts),
         "parts": [_part_facts(p) for p in result.parts[:MAX_PARTS_SHOWN]],
         "intersections": result.intersections,
+        "floating_parts_held_by_nothing": result.floating,
         "invalid_parts": [p.name for p in result.parts if not p.valid],
+        "count_by_name": dict(Counter(p.name for p in result.parts).most_common()),
     }
     if len(result.parts) > MAX_PARTS_SHOWN:
         shown["parts_not_listed"] = len(result.parts) - MAX_PARTS_SHOWN
@@ -398,13 +405,17 @@ def _images(pictures: list[bytes], kind: str = "image/png") -> list[dict[str, An
 
 
 def measured_verdicts(result: RunResult) -> list[Verdict]:
-    """What needs no judgement: the kernel says whether parts collide and whether each is a sound solid.
-    These two hold for anything that is to exist physically, whatever it is."""
+    """What needs no judgement: the kernel says whether parts collide, whether each is held by something
+    and whether each is a sound solid. These hold for anything that is to exist physically."""
     verdicts = []
     if result.pairs_checked:
         crossing = result.intersections
         verdicts.append(
             Verdict(NO_INTERSECTIONS, "no" if crossing else "yes", "; ".join(crossing[:5]) or "ядро: пересечений нет")
+        )
+        held = result.floating
+        verdicts.append(
+            Verdict(HELD, "no" if held else "yes", "висят: " + ", ".join(held[:8]) if held else "ядро: всё держится")
         )
     broken = [p.name for p in result.parts if not p.valid]
     verdicts.append(Verdict(SOUND, "no" if broken else "yes", ", ".join(broken[:8]) or "ядро: все детали корректны"))

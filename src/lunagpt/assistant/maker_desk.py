@@ -631,10 +631,13 @@ class MakerDesk:
     def _tools(self, member: AssistantMember, project: Project, costs: list[float]) -> dict[str, Any]:
         code = project.id.split("-", 1)[0]
 
-        async def run(script: str, facts: list[str] | None = None, notes: list[str] | None = None) -> Any:
+        async def run(
+            script: str, facts: list[str] | None = None, notes: list[str] | None = None, steps: list[str] | None = None
+        ) -> Any:
             return await self._run(
-                self._root, script, title=project.title, author=member.name, code=code, facts=facts, notes=notes
-            )
+                self._root, script, title=project.title, author=member.name, code=code, facts=facts, notes=notes,
+                steps=steps,
+            )  # fmt: skip
 
         async def probe(folder: str, script: str) -> str:
             done = await self._probe(self._root, folder, script)
@@ -714,7 +717,8 @@ class MakerDesk:
                     # Built once more with the words for the passport: what it is, what it is fit for.
                     facts = [line for line in (outcome.summary, plan.get("materials", "")) if line]
                     notes = [*plan.get("warnings", []), *([outcome.not_fit_for] if outcome.not_fit_for else [])]
-                    result, _ = await tools["run"](outcome.script, facts, notes)
+                    steps = [line.strip() for line in outcome.how_to_make.splitlines() if line.strip()]
+                    result, _ = await tools["run"](outcome.script, facts, notes, steps)
         finally:
             await self._forget(user_id, status.message_id)
             if self._count is not None and costs:

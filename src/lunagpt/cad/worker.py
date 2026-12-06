@@ -154,6 +154,7 @@ def run(root: Path, job: RunJob) -> RunResult:
     result.parts = [Shown(**{k: v for k, v in part.items() if k != "stl"}) for part in built["parts"]]
     result.intersections = built["intersections"]
     result.pairs_checked = built.get("pairs_checked", True)
+    result.floating = built.get("floating", [])
     _run([BLENDER, "-b", "--python", str(HERE / "run_blender.py"), "--", str(folder)], {}, BLENDER_TIMEOUT_SECONDS)
     result.looks = [
         str((folder / f"look_{n}.png").relative_to(root))
@@ -200,6 +201,7 @@ def _paper(root: Path, folder: Path, job: RunJob) -> Paper:
             title=job.title or "Изделие",
             facts=job.facts,
             notes=job.notes,
+            steps=job.steps,
             author=job.author,
             date=job.date or time.strftime("%d.%m.%y"),
         )

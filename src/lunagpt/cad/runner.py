@@ -22,6 +22,7 @@ async def run_script(
     code: str = "",
     facts: list[str] | None = None,
     notes: list[str] | None = None,
+    steps: list[str] | None = None,
 ) -> tuple[RunResult, list[bytes]]:
     """The measurements and the pictures of one run. A worker that never answers gives a failed result
     with the reason, so whoever asked can say so instead of waiting forever."""
@@ -33,6 +34,7 @@ async def run_script(
         date=time.strftime("%d.%m.%y"),
         facts=facts or [],
         notes=notes or [],
+        steps=steps or [],
     )
     jobs.submit(root, job)
     started = time.monotonic()
@@ -91,5 +93,6 @@ async def build_piece(root: Path, spec: Carcass, author: str = "", code: str = "
         code=code,
         facts=carcass.facts(spec),
         notes=[note.text for note in notes],
+        steps=carcass.assembly(carcass.boards(spec), spec.height),
     )
     return result, notes

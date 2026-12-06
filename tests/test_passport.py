@@ -142,3 +142,32 @@ def test_a_size_given_on_one_view_is_not_repeated_on_the_next(tmp_path: Path) ->
     passport.album(tmp_path / "passport.pdf", again, passport.Info(title="Шкаф"), None)
     sizes = pages_of(tmp_path / "passport.pdf")[0]
     assert sizes.count("1200") == 1 and sizes.count("2000") == 1 and "Вид сзади" in sizes
+
+
+def test_the_steps_get_a_sheet_of_their_own_with_what_to_buy_beside_them(tmp_path: Path) -> None:
+    steps = ["1. Закажи распил по таблице.", "2. Собери корпус на конфирматы.", "Повесь двери и выставь зазоры."]
+    info = passport.Info(title="Шкаф", steps=steps, notes=["Прикрепите к стене."])
+    pages = passport.album(tmp_path / "passport.pdf", DRAWING, info, None)
+    assert [page["title"] for page in pages][-1] == "Как собрать"
+    text = pages_of(tmp_path / "passport.pdf")[-1]
+    wanted = ["Как собрать", "По шагам", "1.", "Закажи распил по таблице.", "3.", "Повесь двери", "Что купить"]
+    wanted += ["Петля накладная — 4 шт.", "Внимание", "Прикрепите к стене.", "Лист 3 из 3"]
+    for expected in wanted:
+        assert expected in text, expected
+    assert "1. 1." not in text  # a step that came numbered is not numbered twice
+
+
+def test_the_steps_follow_what_the_piece_is_made_of() -> None:
+    from lunagpt.cad import carcass
+    from lunagpt.cad.carcass import Carcass
+
+    shelves = carcass.assembly(
+        carcass.boards(Carcass(title="Стеллаж", width=800, height=1000, depth=300, shelves=3)), 1000
+    )
+    assert any("полкодержатели" in s for s in shelves) and not any("петл" in s for s in shelves)
+    assert not any("к стене" in s for s in shelves)
+    tall = Carcass(title="Шкаф", width=800, height=2000, depth=400, doors=2, shelves=4)
+    told = carcass.assembly(carcass.boards(tall), tall.height)
+    assert any("петли" in s for s in told) and any("ручки" in s for s in told) and "к стене" in told[-1]
+    drawers = Carcass(title="Комод", width=800, height=900, depth=450, drawers=4)
+    assert any("направляющие" in s for s in carcass.assembly(carcass.boards(drawers), 900))

@@ -698,7 +698,7 @@ class PieceDesk:
         draft.back, draft.asked = False, ()
         draft.step = len(kinds.steps(draft))  # every question is answered, whichever were asked again
         try:
-            script, facts, notes = self._made(draft)
+            script, facts, notes, steps = self._made(draft)
         except ValueError as exc:
             await self._offer_changes(user_id, project, draft, f"😿 {exc}")
             return
@@ -711,7 +711,7 @@ class PieceDesk:
             async with ChatActionSender.upload_photo(chat_id=user_id, bot=self._bot):
                 result, _ = await runner.run_script(
                     self._root, script, title=project.title, author=member.name, code=project.id.split("-", 1)[0],
-                    facts=facts, notes=notes,
+                    facts=facts, notes=notes, steps=steps,
                 )  # fmt: skip
         finally:
             await self._forget(user_id, status.message_id)
@@ -747,9 +747,9 @@ class PieceDesk:
             await send_long(self._bot, user_id, text, markup)
 
     @staticmethod
-    def _made(draft: Draft) -> tuple[str, list[str], list[str]]:
-        """What to build, as the worker's script, the piece in a few lines and its warnings. Raises
-        ValueError with a reason a person understands."""
+    def _made(draft: Draft) -> tuple[str, list[str], list[str], list[str]]:
+        """What to build, as the worker's script, the piece in a few lines, its warnings and how to
+        assemble it. Raises ValueError with a reason a person understands."""
         if kinds.is_photo(draft.kind):
             settings = draft.settings
             try:
@@ -760,9 +760,11 @@ class PieceDesk:
                 wall.boards(built)
             except (KeyError, ValueError) as exc:
                 raise ValueError(f"Под эти размеры собрать не получается: {why(exc)}. Проверь размеры.") from exc
-            return wall.script(built), wall.facts(built), [note.text for note in wall.advice(built)]
+            steps = carcass.assembly(wall.boards(built), built.height, wall.hung(built))
+            return wall.script(built), wall.facts(built), [note.text for note in wall.advice(built)], steps
         spec = kinds.piece(draft)
-        return carcass.script(spec), carcass.facts(spec), [note.text for note in carcass.advice(spec)]
+        steps = carcass.assembly(carcass.boards(spec), spec.height)
+        return carcass.script(spec), carcass.facts(spec), [note.text for note in carcass.advice(spec)], steps
 
     def _file(self, project: Project, version: int, name: str) -> Path | None:
         folder = store.version_path(self._root, project.id, version)
