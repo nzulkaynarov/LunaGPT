@@ -64,9 +64,10 @@ FACES_TRIED = 4  # faces of one part tried when looking for a spot the viewer ca
 # Where on a face to look, as fractions of its two parameters: the middle first, then around it.
 SPOTS = (
     (0.5, 0.5), (0.2, 0.5), (0.8, 0.5), (0.5, 0.2), (0.5, 0.8), (0.2, 0.2), (0.8, 0.8), (0.0, 0.5), (0.35, 0.5),
-    (0.65, 0.5), (0.1, 0.5), (0.9, 0.5),
+    (0.65, 0.5), (0.1, 0.5), (0.9, 0.5), (0.43, 0.5), (0.57, 0.5), (0.27, 0.5), (0.73, 0.5), (0.47, 0.35),
+    (0.53, 0.65), (0.39, 0.5), (0.61, 0.5),
 )  # fmt: skip
-RAYS_PER_PART = 8
+RAYS_PER_PART = 20  # a panel behind slats is seen only through the gaps: it takes some looking
 MAX_STOPS = 10  # corners and holes dimensioned along one side of a plate before the chain is unreadable
 
 
@@ -263,19 +264,21 @@ def _stem(name: str) -> str:
 def common_name(names: list[str]) -> str:
     """What to call parts that are the same but were named apart, as «Тумба 1 боковина» and «Тумба 2
     боковина» are: the words all the names share. Parts that share none are listed by their own words."""
-    if len(set(names)) == 1:  # one name: kept whole but for a copy number at its end
-        whole = _stem(names[0])
+    if len(set(names)) == 1:  # one name: kept whole but for copy numbers, «Шкаф 1 полка 2» → «Шкаф полка»
+        words = names[0].split()
+        kept = [w for i, w in enumerate(words) if not w.isdigit() or words[i + 1 : i + 2] in (["мм"], ["см"], ["м"])]
+        whole = " ".join(kept) or names[0]
         return whole[:1].upper() + whole[1:]
     split = [re.findall(r"[^\s,;]+", name) for name in names]
     shared = [word for word in split[0] if not re.search(r"\d", word) and all(word in other for other in split[1:])]
     if shared and len(names) > 1:
         text = " ".join(shared)
     else:
-        own = []
+        own: list[str] = []
         for words in split:
-            kept = " ".join(w for w in words if not re.search(r"\d", w) and not w.endswith(".")) or " ".join(words)
-            if kept not in own:
-                own.append(kept)
+            plain = " ".join(w for w in words if not re.search(r"\d", w) and not w.endswith(".")) or " ".join(words)
+            if plain not in own:
+                own.append(plain)
         text = " / ".join(own[:3])
     return text[:1].upper() + text[1:]
 

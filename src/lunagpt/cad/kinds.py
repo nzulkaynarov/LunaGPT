@@ -88,6 +88,17 @@ KINDS: dict[str, Kind] = {
     )
 }  # fmt: skip
 
+# A wall read from a photo: what it is made of comes from the photo, so only the place's sizes are asked.
+PHOTO = Kind(
+    "photo", "По фото", "📷", {}, (1800, 2000, 2400, 2600, 3000), (2500, 2600, 2700, 2800), (350, 400, 450, 500, 600),
+    (), width=2400, hint="До потолка: верхние шкафы встанут под него.",
+)  # fmt: skip
+
+
+def kind_of(code: str) -> Kind:
+    return PHOTO if code == PHOTO.code else KINDS[code]
+
+
 # What a person may come back to change, and the questions that belong to it.
 CHANGES: dict[str, tuple[str, tuple[str, ...]]] = {
     "size": ("📏 Размеры", ("width", "height", "depth")),
@@ -106,21 +117,22 @@ class Draft:
     step: int = 0
     back: bool = False
     asked: tuple[str, ...] = ()  # when coming back: only these questions, then build
+    reading: dict[str, Any] | None = None  # what a model saw in the photo, for a piece made from one
 
     def dump(self) -> dict[str, Any]:
         return {
             "kind": self.kind, "settings": self.settings, "step": self.step, "back": self.back,
-            "asked": list(self.asked),
+            "asked": list(self.asked), "reading": self.reading,
         }  # fmt: skip
 
     @classmethod
     def load(cls, data: dict[str, Any]) -> "Draft":
         return cls(data["kind"], dict(data.get("settings") or {}), int(data.get("step") or 0),
-                   bool(data.get("back")), tuple(data.get("asked") or ()))  # fmt: skip
+                   bool(data.get("back")), tuple(data.get("asked") or ()), data.get("reading"))  # fmt: skip
 
 
 def start(code: str) -> Draft:
-    kind = KINDS[code]
+    kind = kind_of(code)
     settings = {"title": kind.title, **kind.base}
     settings.setdefault("holds", "things")
     _paint(settings, "body", "white")
@@ -130,7 +142,7 @@ def start(code: str) -> Draft:
 def steps(draft: Draft) -> tuple[str, ...]:
     if draft.asked:
         return draft.asked
-    return ("width", "height", "depth", *KINDS[draft.kind].steps)
+    return ("width", "height", "depth", *kind_of(draft.kind).steps)
 
 
 def current(draft: Draft) -> str | None:
@@ -147,7 +159,7 @@ class Question:
 
 
 def question(draft: Draft) -> Question:
-    kind, step = KINDS[draft.kind], current(draft)
+    kind, step = kind_of(draft.kind), current(draft)
     if step == "width":
         return Question("📏 Ширина, мм?", [*_sizes(kind.widths), ("✍️ Другая", OTHER)], 3)
     if step == "height":
@@ -234,13 +246,13 @@ def answer(draft: Draft, value: str) -> None:
 def revisit(draft: Draft, change: str) -> None:
     """Go back to change one group of answers; after them the piece is built again."""
     wanted = CHANGES[change][1]
-    draft.asked = tuple(step for step in ("width", "height", "depth", *KINDS[draft.kind].steps) if step in wanted)
+    draft.asked = tuple(step for step in ("width", "height", "depth", *kind_of(draft.kind).steps) if step in wanted)
     draft.step, draft.back = 0, True
 
 
 def changes(draft: Draft) -> list[tuple[str, str]]:
     """The groups a person may return to for this kind: label and code."""
-    have = ("width", "height", "depth", *KINDS[draft.kind].steps)
+    have = ("width", "height", "depth", *kind_of(draft.kind).steps)
     return [(label, code) for code, (label, wanted) in CHANGES.items() if any(step in have for step in wanted)]
 
 

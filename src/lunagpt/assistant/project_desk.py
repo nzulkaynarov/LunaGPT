@@ -269,7 +269,7 @@ class ProjectDesk:
         self._watching: dict[str, asyncio.Task[None]] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         # A new piece is built from sizes by buttons; the consultant above serves projects begun before.
-        self.pieces = piece_desk.PieceDesk(bot, root, self._spawn)
+        self.pieces = piece_desk.PieceDesk(bot, root, self._spawn, self._with_cost, count)
 
     # ------------------------------------------------------------------ where a message goes
 
@@ -391,7 +391,7 @@ class ProjectDesk:
         """A message while this section is waiting for one. False means it was not about the project, so
         the bot answers it as usual; the project is put on pause, never lost."""
         user_id = member.telegram_id
-        if await self.pieces.on_input(member, text):
+        if await self.pieces.on_input(member, text, image, image_type):
             return True
         session = self._session(user_id)
         if session is None:

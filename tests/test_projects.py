@@ -794,7 +794,7 @@ async def test_the_chat_model_may_offer_or_find_a_project_only_for_who_has_the_s
     assert "«🏗 Проекты»" in names["offer_project"].prompt and "готовой мебели" in names["offer_project"].prompt
 
     assert "целиком пока не строишь" in names["offer_project"].prompt  # a kitchen is not promised
-    assert "По фото вещь не строится, только по размерам" in names["offer_project"].prompt
+    assert "Размеры по фото не угадываются" in names["offer_project"].prompt
     said = await names["offer_project"].run({"idea": "хочу такой шкаф"})
     assert said.startswith("Человеку показано:")
     await w.press(w.desk.offer_markup(OWNER), "🏗 Начать проект")
