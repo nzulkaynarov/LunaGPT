@@ -106,6 +106,7 @@ class Outcome:
     rounds: int = 0
     reviews: int = 0
     note: str = ""  # why it stopped, when it did not simply finish
+    unmet: str = ""  # what the engineer itself says it could not do
 
     @property
     def accepted(self) -> bool:
@@ -329,6 +330,23 @@ DOC_MADE = "Комплект чертежей выпущен"
 DOC_FOUND = "Каждая позиция спецификации отмечена номером на сборочном чертеже"
 MAX_PAGES_SHOWN = 10
 OUTDATED = "Замеры и картинки этого прогона убраны: после него модель менялась. Смотри последний прогон."
+# A sketch is what the person looks at before agreeing: the model alone, quickly. The drawings and the
+# checker come after the agreement, so a person who wants something else has not waited for them.
+SKETCH_ROUNDS = 4
+SKETCH_NOTE = (
+    "Сейчас нужен эскиз: человек посмотрит на него и скажет, то ли это. Построй модель и сверь замеры с "
+    "договором. Листы документации (sheet, view, dim, label, detail) пока не задавай: их сделаешь, когда "
+    "эскиз одобрят. Как только модель сходится с договором, сразу вызывай finish."
+)
+FINAL_NOTE = (
+    "Человек одобрил эскиз, вот его скрипт. Начни с него и не меняй того, что в нём уже верно: размеры, "
+    "состав, цвета. Доведи до готового: проверь замеры по договору, задай листы документации, посмотри их "
+    "через see_drawings и вызови finish.\n\n```python\n{script}\n```"
+)
+CHANGE_NOTE = (
+    "Вот скрипт прошлой версии. Начни с него и измени то, чего теперь требует договор; остальное оставь "
+    "как есть.\n\n```python\n{script}\n```"
+)
 
 
 def _part_facts(part: Any) -> dict[str, Any]:
@@ -499,12 +517,23 @@ async def design(
     on_round: Callable[[int, RunResult], None] | None = None,
     probe: ProbeFn | None = None,
     pages: PagesFn | None = None,
+    review: bool = True,
+    start: str = "",
+    approved: bool = False,
 ) -> Outcome:
     """Build what the contract describes and have it checked. Always returns an outcome with the checker's
-    report when anything was built, so a result that falls short is shown as such, not hidden or passed."""
+    report when anything was built, so a result that falls short is shown as such, not hidden or passed.
+
+    `review=False` makes a sketch: the engineer's finish ends the work and nobody checks it yet. `start` is
+    a script to begin from: the sketch the person approved (`approved`), or the version being changed."""
     known = skill_library.all_skills() if skills is None else skills
     system = ENGINEER_PROMPT.format(skills=skill_library.index(known) or "навыков пока нет")
     user: list[dict[str, Any]] = [{"type": "text", "text": "Договор:\n" + contract.text()}]
+    if start:
+        note = FINAL_NOTE if approved else CHANGE_NOTE
+        user.append({"type": "text", "text": note.format(script=start)})
+    if not review:
+        user.append({"type": "text", "text": SKETCH_NOTE})
     if contract.photo is not None:
         user = [
             *_images([contract.photo], contract.photo_type),
@@ -565,7 +594,12 @@ async def design(
                 outcome.not_fit_for = str(args.get("not_fit_for") or "").strip()
                 if outcome.result is None:
                     reply = "Проверять нечего: ни один скрипт не выполнился. Вызови run_model."
+                elif not review:
+                    outcome.unmet = str(args.get("unmet") or "").strip()
+                    finished = True
+                    reply = "Эскиз принят к показу."
                 else:
+                    outcome.unmet = str(args.get("unmet") or "").strip()
                     paper = pages(outcome.result) if pages else None
                     outcome.verdicts = await check(call, contract, outcome.result, outcome.looks, meta, probe, paper)
                     if outcome.accepted or outcome.reviews >= max_reviews:
@@ -583,7 +617,7 @@ async def design(
             seen = [{"type": "text", "text": "Листы документации. Смотри глазами того, кто будет по ним делать."}]
             stale.append(len(messages))
             messages.append({"role": "user", "content": [*seen, *_images(sheets)]})
-    if not finished and outcome.result is not None:
+    if not finished and outcome.result is not None and review:
         # Out of rounds, or the engineer's model fell silent: what exists is still judged, never assumed.
         paper = pages(outcome.result) if pages else None
         outcome.verdicts = await check(call, contract, outcome.result, outcome.looks, meta, probe, paper)
