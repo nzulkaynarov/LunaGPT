@@ -21,6 +21,8 @@ BACK_MM = 4.0  # the hardboard back
 DOOR_GAP_MM = 2.0  # ГОСТ 16371-2014, п. 5.2.2: a door's gap is at most 2 mm a side
 HANDLE_MM = (12.0, 26.0, 160.0)  # a plain bar handle: across, standing off the door, tall
 HANDLE_EDGE_MM = 45.0  # from the door's opening edge, and from its top on a low door
+KNOB_MM = (30.0, 25.0)  # a round knob: diameter, how far it stands off the front
+FRAME_MM = (60.0, 6.0)  # the strips of a frame front: width, thickness; MDF glued on a flat front
 OPEN_DEGREES = 112.0
 SHELF_SETBACK_MM = 20.0  # a shelf behind a door stops short of it
 PLINTH_SETBACK_MM = 50.0  # ГОСТ 13025.1-85, п. 10: a plinth is set back at least 50 mm
@@ -77,6 +79,9 @@ class Carcass(BaseModel):
     color: tuple[float, float, float] = (0.82, 0.71, 0.55)
     door_color: tuple[float, float, float] | None = None
     worktop_color: tuple[float, float, float] = (0.86, 0.85, 0.82)
+    fronts: Literal["flat", "frame"] = "flat"  # a frame front: a flat front with a frame glued on it
+    handle: Literal["bar", "knob", "none"] = "bar"
+    handle_color: tuple[float, float, float] = (0.12, 0.12, 0.13)
 
     @model_validator(mode="after")
     def _one_front(self) -> "Carcass":
@@ -94,10 +99,13 @@ class Board:
     size: tuple[float, float, float]  # along the width, the depth and the height
     at: tuple[float, float, float]
     material: str
-    kind: Literal["body", "back", "door", "handle", "drawer", "front", "rail", "worktop"] = "body"
+    kind: Literal[
+        "body", "back", "door", "handle", "drawer", "front", "rail", "worktop", "frame", "seat", "slat", "hook"
+    ] = "body"
     hinge: Literal["", "left", "right"] = ""  # the side a door hangs on; a handle goes with its door
     group: str = ""  # parts that move together when the piece is shown in use: «Дверь 1», «Ящик 3»
     rod: bool = False  # round, along the width: its size's last two numbers are its diameter
+    knob: bool = False  # round, standing off the front: its size's first number is its diameter
 
 
 @dataclass(frozen=True)
@@ -211,13 +219,70 @@ def boards(spec: Carcass) -> list[Board]:
             hinge: Literal["left", "right"] = "left" if index % 2 == 0 else "right"
             board = spec.door_material or spec.material
             group = f"Дверь {index + 1}"
-            out.append(Board(group, (door_w, t, door_h), at, board, "door", hinge, group))
-            # A tall door is pulled at hand height, a low one near its top edge.
-            low = 1000.0 - HANDLE_MM[2] / 2 if door_h > 1200 else at[2] + door_h - HANDLE_EDGE_MM - HANDLE_MM[2]
-            from_edge = door_w - HANDLE_EDGE_MM - HANDLE_MM[0] if hinge == "left" else HANDLE_EDGE_MM
-            grip = (x + from_edge, -t - HANDLE_MM[1], low)
-            out.append(Board(f"Ручка {index + 1}", HANDLE_MM, grip, "металл", "handle", hinge, group))
+            leaf = Board(group, (door_w, t, door_h), at, board, "door", hinge, group)
+            out.append(leaf)
+            out += _frame(spec, leaf, f"Рамка двери {index + 1}")
+            # A tall door is pulled at hand height, a low one near its top edge, by its opening side.
+            edge = x + door_w if hinge == "left" else x
+            middle = 1000.0 if door_h > 1200 else at[2] + door_h - HANDLE_EDGE_MM - HANDLE_MM[2] / 2
+            inward = -1.0 if hinge == "left" else 1.0
+            # A bar stands 45 mm in from the opening edge; a knob on a frame sits on the frame's stile.
+            if spec.handle == "knob":
+                reach = FRAME_MM[0] / 2 if spec.fronts == "frame" else HANDLE_EDGE_MM
+            else:
+                reach = HANDLE_EDGE_MM + HANDLE_MM[0] / 2
+            name = f"Ручка {index + 1}"
+            out += _handle(spec, name, edge + inward * reach, middle, upright=True, hinge=hinge, group=group)
     return out
+
+
+def _proud(spec: Carcass) -> float:
+    """How far in front of the body a front's face stands: the front, and its frame when it has one."""
+    return spec.board + (FRAME_MM[1] if spec.fronts == "frame" else 0.0)
+
+
+def _frame(spec: Carcass, front: Board, name: str) -> list[Board]:
+    """A frame front's frame: two stiles the full height and two rails between them, glued on the face.
+    It is what a home workshop can make; a milled frame front is a job for a shop with a CNC router."""
+    if spec.fronts != "frame":
+        return []
+    width, thick = FRAME_MM
+    x, y, z = front.at
+    w, _, h = front.size
+    if w < 3 * width or h < 3 * width:
+        return []  # too small a front for a frame: it stays flat
+    face, material = y - thick, f"МДФ {thick:g} мм"
+    group, hinge = front.group, front.hinge
+    return [
+        Board(name, (width, thick, h), (x, face, z), material, "frame", hinge, group),
+        Board(name, (width, thick, h), (x + w - width, face, z), material, "frame", hinge, group),
+        Board(name, (w - 2 * width, thick, width), (x + width, face, z), material, "frame", hinge, group),
+        Board(name, (w - 2 * width, thick, width), (x + width, face, z + h - width), material, "frame", hinge, group),
+    ]
+
+
+def _handle(
+    spec: Carcass,
+    name: str,
+    x: float,
+    z: float,
+    upright: bool,
+    hinge: Literal["", "left", "right"] = "",
+    group: str = "",
+) -> list[Board]:
+    """A handle centred on (x, z) in front of the face: a bar, upright on a door and across a drawer, or
+    a round knob; none for push-to-open fronts."""
+    front = -_proud(spec)
+    if spec.handle == "none":
+        return []
+    if spec.handle == "knob":
+        size = (KNOB_MM[0], KNOB_MM[1], KNOB_MM[0])
+        at = (x - KNOB_MM[0] / 2, front - KNOB_MM[1], z - KNOB_MM[0] / 2)
+        return [Board(name, size, at, "металл", "handle", hinge, group, knob=True)]
+    across, out_of, tall = HANDLE_MM
+    size = (across, out_of, tall) if upright else (tall, out_of, across)
+    at = (x - size[0] / 2, front - out_of, z - size[2] / 2)
+    return [Board(name, size, at, "металл", "handle", hinge, group)]
 
 
 def _drawers(spec: Carcass) -> list[Board]:
@@ -248,12 +313,14 @@ def _drawers(spec: Carcass) -> list[Board]:
                 out.append(Board(f"{name} ящика {number}", size, at, material, "drawer", group=group))
             fz = spec.plinth + DOOR_GAP_MM + index * (face_h + DOOR_GAP_MM)
             board = spec.door_material or spec.material
-            out.append(
-                Board(f"Фасад ящика {number}", (right - left, t, face_h), (left, -t, fz), board, "front", group=group)
+            face = Board(
+                f"Фасад ящика {number}", (right - left, t, face_h), (left, -t, fz), board, "front", group=group
             )
-            grip = ((left + right - HANDLE_MM[2]) / 2, -t - HANDLE_MM[1], fz + face_h / 2 - HANDLE_MM[0] / 2)
-            size = (HANDLE_MM[2], HANDLE_MM[1], HANDLE_MM[0])  # lying across the front
-            out.append(Board(f"Ручка ящика {number}", size, grip, "металл", "handle", group=group))
+            out.append(face)
+            out += _frame(spec, face, f"Рамка ящика {number}")
+            out += _handle(
+                spec, f"Ручка ящика {number}", (left + right) / 2, fz + face_h / 2, upright=False, group=group
+            )
     return out
 
 
@@ -394,29 +461,44 @@ def _vector(point: tuple[float, float, float]) -> str:
     return "(" + ", ".join(f"{value:g}" for value in point) + ")"
 
 
-def script(spec: Carcass) -> str:
-    """The model script for the CAD worker: the boards, then the sheets, sizes, bought things and
-    requirements a maker needs. It is plain text a person can open and change by hand."""
-    t, w, h = spec.board, spec.width, spec.height
+def colors_of(spec: Carcass) -> dict[str, tuple[float, float, float]]:
     body, door = spec.color, spec.door_color or spec.color
-    colors = {
-        "body": body, "back": (0.93, 0.93, 0.9), "door": door, "front": door, "handle": (0.12, 0.12, 0.13),
-        "drawer": body, "rail": (0.72, 0.73, 0.75), "worktop": spec.worktop_color,
+    return {
+        "body": body, "back": BACK_COLOR, "door": door, "front": door, "frame": door, "handle": spec.handle_color,
+        "drawer": body, "rail": (0.72, 0.73, 0.75), "worktop": spec.worktop_color, "seat": spec.worktop_color,
+        "slat": door, "hook": spec.handle_color,
     }  # fmt: skip
-    lines = [f"# {spec.title}: {w:g} × {h:g} × {spec.depth:g} мм. Собрано по размерам, без догадок."]
-    every = boards(spec)
+
+
+BACK_COLOR = (0.93, 0.93, 0.9)
+BOUGHT = ("handle", "rail", "hook")
+
+
+def show_lines(every: list[Board], colors: dict[str, tuple[float, float, float]]) -> list[str]:
+    """One show() per part: a box, a rod along the width, or a knob standing off the front."""
+    lines = []
     for board in every:
         dx, dy, dz = board.size
+        x, y, z = board.at
         if board.rod:
-            axis_at = (board.at[0], board.at[1] + dy / 2, board.at[2] + dz / 2)
-            shape = f"Part.makeCylinder({dy / 2:g}, {dx:g}, App.Vector{_vector(axis_at)}, App.Vector(1, 0, 0))"
+            axis = (x, y + dy / 2, z + dz / 2)
+            shape = f"Part.makeCylinder({dy / 2:g}, {dx:g}, App.Vector{_vector(axis)}, App.Vector(1, 0, 0))"
+        elif board.knob:
+            base = (x + dx / 2, y + dy, z + dz / 2)
+            shape = f"Part.makeCylinder({dx / 2:g}, {dy:g}, App.Vector{_vector(base)}, App.Vector(0, -1, 0))"
         else:
             shape = f"Part.makeBox({dx:g}, {dy:g}, {dz:g}, App.Vector{_vector(board.at)})"
-        bought = ", bought=True" if board.kind in ("handle", "rail") else ""
-        color = colors["back"] if board.material.startswith("ХДФ") else colors[board.kind]  # one hardboard, one colour
+        bought = ", bought=True" if board.kind in BOUGHT else ""
+        color = BACK_COLOR if board.material.startswith("ХДФ") else colors[board.kind]  # one hardboard, one colour
         lines.append(f"show({shape}, {board.name!r}, color={color!r}, material={board.material!r}{bought})")
-    posed: set[str] = set()  # a pose moves every part of its name: two sides of one drawer are posed once
-    for board in every:  # how the piece stands when it is shown in use: doors open, top drawers pulled out
+    return lines
+
+
+def pose_lines(every: list[Board], spec: Carcass) -> list[str]:
+    """How the piece stands when it is shown in use: doors open about their hinge side, the top drawer
+    of each section pulled out. A pose moves every part of its name, so each name is posed once."""
+    lines, posed = [], set()
+    for board in every:
         if board.name in posed:
             continue
         posed.add(board.name)
@@ -424,10 +506,27 @@ def script(spec: Carcass) -> str:
             leaf = next(b for b in every if b.kind == "door" and b.group == board.group)
             edge = leaf.at[0] if board.hinge == "left" else leaf.at[0] + leaf.size[0]
             swing = -OPEN_DEGREES if board.hinge == "left" else OPEN_DEGREES
-            lines.append(f"pose({board.name!r}, {_vector((edge, -t, 0))}, (0, 0, 1), {swing:g})")
-        elif board.group.startswith("Ящик") and int(board.group.split()[-1]) % spec.drawers == 0:
+            lines.append(f"pose({board.name!r}, {_vector((edge, leaf.at[1], 0))}, (0, 0, 1), {swing:g})")
+        elif spec.drawers and (number := _drawer_number(board.group)) > 0 and number % spec.drawers == 0:
             pull = slide_length(spec) * DRAWER_PULL
             lines.append(f"pose({board.name!r}, shift=(0, {-pull:g}, 0))")
+    return lines
+
+
+def _drawer_number(group: str) -> int:
+    """The number of the drawer a part moves with: «Ящик 3», also as «Тумба 2 ящик 3» in a wall; -1 if none."""
+    words = group.lower().split()
+    return int(words[-1]) if len(words) >= 2 and words[-2] == "ящик" and words[-1].isdigit() else -1
+
+
+def script(spec: Carcass) -> str:
+    """The model script for the CAD worker: the boards, then the sheets, sizes, bought things and
+    requirements a maker needs. It is plain text a person can open and change by hand."""
+    t, w, h = spec.board, spec.width, spec.height
+    lines = [f"# {spec.title}: {w:g} × {h:g} × {spec.depth:g} мм. Собрано по размерам, без догадок."]
+    every = boards(spec)
+    lines += show_lines(every, colors_of(spec))
+    lines += pose_lines(every, spec)
     clear, gap = section_width(spec), shelf_gap(spec)
     inner: list[str] = []
     if spec.partitions:  # the clear width of every section

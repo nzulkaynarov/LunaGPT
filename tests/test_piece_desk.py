@@ -49,13 +49,21 @@ class World:
         self.bot.send_chat_action = AsyncMock()
         self.bot.delete_message = AsyncMock()
         self.bot.send_message = AsyncMock(return_value=MagicMock(message_id=500))
+        self.reading: Any = None  # what the scripted model answers about a photo, or an error to raise
+        self.count = AsyncMock()
         self.desk = ProjectDesk(
-            self.bot, root, call=AsyncMock(), count=AsyncMock(), may_ask=AsyncMock(return_value=True)
+            self.bot, root, call=self._model, count=self.count, may_ask=AsyncMock(return_value=True)
         )
         self.built: list[RunJob] = []
         self.fail = False
         jobs.prepare(root)
         jobs.beat(root)
+
+    async def _model(self, model: str, messages: Any, tools: Any, meta: Any, tokens: int, timeout: float) -> Any:
+        self.asked = (model, messages, tools, meta)
+        if isinstance(self.reading, Exception):
+            raise self.reading
+        return {"tool_calls": [{"id": "r", "function": {"name": "reading", "arguments": json.dumps(self.reading)}}]}
 
     async def settle(self) -> None:
         """The stand-in worker answers every run with the files a real one leaves."""
@@ -285,3 +293,69 @@ def test_the_buttons_prefix_belongs_to_no_other_feature() -> None:
     assert bot.LunaBot._callback_allowed("owner", piece_desk.PREFIX) and not bot.LunaBot._callback_allowed(
         "kid", piece_desk.PREFIX
     )
+
+
+READING = {
+    "is_furniture": True, "what": "прихожая со скамьёй", "bench_seat": True, "fronts": "frame", "handles": "knob",
+    "columns": [
+        {"width_share": 0.4, "tiers": [{"part": "open_niche", "height_share": 0.2},
+                                       {"part": "open_niche", "height_share": 0.5, "hooks": 3, "back": "slats"},
+                                       {"part": "wall_cabinet", "height_share": 0.3, "doors": 2}]},
+        {"width_share": 0.6, "tiers": [{"part": "base_cabinet", "height_share": 0.2, "doors": 2},
+                                       {"part": "open_niche", "height_share": 0.5},
+                                       {"part": "wall_cabinet", "height_share": 0.3, "doors": 2}]},
+    ],
+    "colors": {"body": "#a8a08c", "fronts": "#a8a08c", "seat": "#b98a55", "handles": "#c9a56a"},
+    "color_names": {"body": "серо-бежевый", "fronts": "серо-бежевый", "seat": "дуб"},
+    "not_furniture": ["зеркало"],
+}  # fmt: skip
+
+
+async def test_a_hall_from_a_photo_is_read_once_said_back_and_built_to_the_place(world: World) -> None:
+    w = world
+    w.reading = READING
+    callback = await w.press(w.desk.library(member())[1], "➕ Новая вещь")
+    await w.press(w.screen(callback)[1], "📷 По фото — как на картинке")
+    assert last_sent(w.bot)[0] == piece_desk.SEND_PHOTO and w.desk.in_session(OWNER)
+    assert await w.desk.on_input(member(), "вот")  # words instead of a photo: asked again
+    assert last_sent(w.bot)[0] == f"{piece_desk.NEED_PHOTO}\n{piece_desk.SEND_PHOTO}"
+    assert await w.desk.on_input(member(), "", b"jpeg-bytes", "image/jpeg")
+    model, messages, _, meta = w.asked
+    assert model == "luna-smart" and "feature:piece-photo" in meta["tags"]
+    assert messages[0]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    text, markup = last_sent(w.bot)
+    assert text.startswith("📷 Я поняла так:\n1. Снизу вверх: открыто → открытая ниша (рейки, крючков 3)")
+    assert "Не строю: зеркало" in text and text.endswith(piece_desk.TO_SIZES)
+    assert titles(markup) == ["✅ Верно, к размерам", "🔁 Посмотреть ещё раз", "🏗 Кнопками", "← Проекты"]
+    project = w.project()
+    assert project.title == "Прихожая со скамьёй" and project.photos == ["refs/01.jpg"]
+
+    callback = await w.press(markup, "✅ Верно, к размерам")
+    text, sizes = w.screen(callback)
+    assert text.startswith("📷 Прихожая со скамьёй · 1 из 3") and "📏 Ширина, мм?" in text
+    for answer in ("2400", "2600", "450"):
+        callback = await w.press(w.screen(callback)[1] if answer != "2400" else sizes, answer)
+    (job,) = w.built
+    assert "Part.makeCylinder" in job.script and "'Сиденье'" in job.script and job.facts[0].startswith("2400 × 2590")
+    caption, markup = w.photo()
+    assert caption.startswith("📷 Прихожая со скамьёй\n2400 × 2590 × 450 мм, 2 зоны по ширине")
+    assert "⚠️ Верхние шкафы вешают на монтажную шину" in caption and titles(markup)[0] == "✅ Делаем"
+
+    w.reading = {**READING, "what": "прихожая"}  # read again: the same photo, kept in the project
+    await w.press(markup, "✏️ Изменить", caption=caption)
+    card_text, card = last_sent(w.bot)
+    assert card_text == "✏️ Что поменять в «Прихожая со скамьёй»?" and titles(card) == ["📏 Размеры", "← Проекты"]
+
+
+async def test_a_photo_that_cannot_be_read_or_is_not_furniture_says_so_with_a_way_on(world: World) -> None:
+    import httpx
+
+    w = world
+    for reading, said in ((httpx.ConnectError("down"), piece_desk.READ_FAILED),
+                          ({**READING, "is_furniture": False}, piece_desk.NOT_FURNITURE)):  # fmt: skip
+        w.reading = reading
+        await w.desk.pieces._ask_photo(OWNER)
+        assert await w.desk.on_input(member(), "", b"jpeg", "image/jpeg")
+        text, markup = last_sent(w.bot)
+        assert text == said and titles(markup) == ["📷 Другое фото", "🏗 Собрать кнопками", "← Проекты"]
+    assert store.projects(w.root) == []  # nothing is kept from a photo that was not read

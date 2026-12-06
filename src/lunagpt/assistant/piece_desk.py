@@ -10,6 +10,7 @@ lunagpt.cad.kinds and the piece from lunagpt.cad.carcass. One question at a time
 redrawn in place; a typed size answers a prompt that goes away once answered.
 """
 
+import base64
 import contextlib
 import json
 import logging
@@ -18,7 +19,9 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+import httpx
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
@@ -31,8 +34,10 @@ from aiogram.types import (
 )
 from aiogram.utils.chat_action import ChatActionSender
 
+from lunagpt.assistant import project_llm
+from lunagpt.assistant.project_llm import CallFn
 from lunagpt.assistant.telegram import edit_screen, remove_menu, send_long, send_prompt
-from lunagpt.cad import carcass, jobs, kinds, naming, passport, runner, store
+from lunagpt.cad import carcass, jobs, kinds, naming, passport, photo, runner, store, wall
 from lunagpt.cad.kinds import Draft
 from lunagpt.cad.store import Project
 from lunagpt.models import AssistantMember
@@ -43,7 +48,7 @@ PREFIX = "pz"  # "pc" belongs to the people buttons
 LIST = "pj:l:a:0"  # back to the projects list, which project_desk draws
 PROMPT_IDLE_SECONDS = 30 * 60
 
-CHOOSE = "🏗 Что делаем?\nВыбери вещь, дальше — размеры и пара вопросов кнопками."
+CHOOSE = "🏗 Что делаем?\nПришли фото понравившейся мебели или выбери вещь, дальше — размеры места."
 BUILDING = "🛠 Собираю «{title}». Обычно это 15–30 секунд."
 TYPE_SIZE = "✍️ Напиши размер в миллиметрах ответом на это сообщение, например 900."
 AWAY = "⚠️ Служба, которая строит вещи, сейчас не отвечает. Ответы сохранены: нажми «🔁 Собрать», когда она вернётся."
@@ -58,7 +63,17 @@ CHANGE = "✏️ Что поменять в «{title}»?"
 COPIED = "🧬 «{title}» — новый проект на основе «{source}». Что поменяем?"
 NOT_YOURS = "Этот проект не найден среди твоих."
 STALE = "Эта кнопка уже не действует. Вот проект сейчас."
+SEND_PHOTO = "📷 Пришли фото мебели, которую хочешь повторить, ответом на это сообщение."
+NEED_PHOTO = "Нужна фотография."
+LOOKING = "🔍 Смотрю на фото…"
+READ_FAILED = "😿 Не получилось разобрать фото. Пришли другое или собери вещь кнопками."
+NOT_FURNITURE = "😿 На фото не вижу корпусной мебели, которую могу повторить. Пришли другое или собери кнопками."
+UNDERSTOOD = "📷 Я поняла так:"
+TO_SIZES = "Дальше — размеры места: ширина, высота до потолка и глубина."
+READING_TIMEOUT_SECONDS = 120.0
 CAPTION_LIMIT = 1024
+CountFn = Callable[[int, str, float], Awaitable[None]]
+CallerFn = Callable[[list[float]], CallFn]  # a gateway call that adds what it cost to the list given
 VERSION_FILES = ("passport.pdf", "show.png", "show_open.png", "drawings.pdf", "drawing.json", "model.step")
 
 
@@ -81,16 +96,18 @@ class Waiting:
     project: int
     prompt: int
     at: float
+    what: str = "size"  # or "photo": a photo of furniture to repeat
 
 
 def choose_screen() -> tuple[str, InlineKeyboardMarkup]:
     buttons = [_button(f"{kind.icon} {kind.title}", "k", kind.code) for kind in kinds.KINDS.values()]
-    return CHOOSE, _keyboard([*_rows(buttons, 2), [InlineKeyboardButton(text="← Проекты", callback_data=LIST)]])
+    rows = [[_button("📷 По фото — как на картинке", "ph")], *_rows(buttons, 2), [_list()]]
+    return CHOOSE, _keyboard(rows)
 
 
 def question_screen(project: Project, draft: Draft) -> tuple[str, InlineKeyboardMarkup]:
     """The next question, with the answers as buttons and where the person is on the way."""
-    kind, asked = kinds.KINDS[draft.kind], kinds.question(draft)
+    kind, asked = kinds.kind_of(draft.kind), kinds.question(draft)
     total = len(kinds.steps(draft))
     lead = f"{kind.icon} {project.title} · {draft.step + 1} из {total}"
     buttons = [_button(label, "a", project.number, index) for index, (label, _) in enumerate(asked.options)]
@@ -100,7 +117,7 @@ def question_screen(project: Project, draft: Draft) -> tuple[str, InlineKeyboard
 
 def caption(project: Project, facts: list[str], notes: list[str], ending: str = "") -> str:
     """What stands under the picture: the piece in a few lines, each warning in one, then the question."""
-    kind = kinds.KINDS[Draft.load(project.piece or {}).kind] if project.piece else None
+    kind = kinds.kind_of(Draft.load(project.piece).kind) if project.piece else None
     lines = [f"{kind.icon if kind else '🏗'} {project.title}", *facts]
     if notes:
         lines += ["", *(f"⚠️ {note}" for note in notes)]
@@ -111,10 +128,19 @@ def caption(project: Project, facts: list[str], notes: list[str], ending: str = 
 
 
 class PieceDesk:
-    def __init__(self, bot: Bot, root: Path, spawn: Callable[[Awaitable[None]], None]) -> None:
+    def __init__(
+        self,
+        bot: Bot,
+        root: Path,
+        spawn: Callable[[Awaitable[None]], None],
+        caller: CallerFn | None = None,
+        count: CountFn | None = None,
+    ) -> None:
         self._bot = bot
         self._root = root
         self._spawn = spawn
+        self._caller = caller
+        self._count = count
         self._waiting: dict[int, Waiting] = {}
 
     # ------------------------------------------------------------------ where a message goes
@@ -153,6 +179,10 @@ class PieceDesk:
             self.drop(user_id)
             await self.choose(user_id, message)
             return
+        if code == "ph":  # a photo of furniture to repeat: it is asked for by reply
+            await remove_menu(callback)
+            await self._ask_photo(user_id)
+            return
         if code == "k":
             kind = args[1] if len(args) > 1 else ""
             if kind not in kinds.KINDS:
@@ -170,6 +200,13 @@ class PieceDesk:
             await self._say(user_id, message, NOT_YOURS, _keyboard([[_list()]]))
             return
         draft = Draft.load(project.piece)
+        if code == "pv":  # the reading is right: on to the place's sizes
+            await self._ask(user_id, project, draft, message)
+            return
+        if code == "rr":  # read the same photo again
+            await remove_menu(callback)
+            await self._reread(member, project, draft)
+            return
         if code == "a":
             await self._answer_button(callback, member, project, draft, args)
         elif code == "x":  # «✖ Отмена» under a size prompt: the question comes back
@@ -244,14 +281,22 @@ class PieceDesk:
         kinds.answer(draft, value)
         await self._next(member, project, draft, message)
 
-    async def on_input(self, member: AssistantMember, text: str) -> bool:
-        """A size typed in answer to a prompt. False when Luna was not waiting for one."""
+    async def on_input(
+        self, member: AssistantMember, text: str, image: bytes | None = None, image_type: str = "image/jpeg"
+    ) -> bool:
+        """A size typed, or a photo sent, in answer to a prompt. False when Luna was not waiting for one."""
         user_id = member.telegram_id
         if not self.waiting(user_id):
             return False
         wait = self._waiting.pop(user_id)
-        project = self._mine(member, wait.project)
         await self._forget(user_id, wait.prompt)
+        if wait.what == "photo":
+            if image is None:
+                await self._ask_photo(user_id, NEED_PHOTO)
+            else:
+                await self._from_photo(member, image, image_type)
+            return True
+        project = self._mine(member, wait.project)
         if project is None or project.piece is None:
             return True
         draft = Draft.load(project.piece)
@@ -277,6 +322,99 @@ class PieceDesk:
             await self._forget(member.telegram_id, message.message_id)
         self._start_build(member, project)
 
+    # ------------------------------------------------------------------ from a photo
+
+    async def _ask_photo(self, chat_id: int, problem: str = "") -> None:
+        prompt = await send_prompt(self._bot, chat_id, SEND_PHOTO, f"{PREFIX}:new", problem)
+        self._waiting[chat_id] = Waiting(-1, prompt.message_id, time.monotonic(), "photo")
+
+    async def _read(
+        self, member: AssistantMember, project: Project | None, image: bytes, image_type: str
+    ) -> dict[str, Any] | None:
+        """What a model sees in the photo: one call, paid, its cost counted to the person. None when the
+        model could not be asked or gave nothing usable."""
+        if self._caller is None:
+            return None
+        costs: list[float] = []
+        messages, tools = photo.request(base64.b64encode(image).decode(), image_type)
+        meta = project_llm.metadata(member.telegram_id, member.role, project, "piece-photo")
+        try:
+            async with ChatActionSender.typing(chat_id=member.telegram_id, bot=self._bot):
+                answer = await self._caller(costs)(
+                    photo.READING_MODEL, messages, tools, meta, photo.READING_TOKENS, READING_TIMEOUT_SECONDS
+                )
+            return photo.reading_of(answer)
+        except (httpx.HTTPError, project_llm.ModelsDown, ValueError, KeyError, TypeError) as exc:
+            logger.warning("reading a photo failed: %s", type(exc).__name__)
+            return None
+        finally:
+            if self._count is not None and costs:
+                await self._count(member.telegram_id, "projects", sum(costs))
+
+    async def _from_photo(self, member: AssistantMember, image: bytes, image_type: str) -> None:
+        user_id = member.telegram_id
+        status = await self._bot.send_message(user_id, LOOKING)
+        try:
+            reading = await self._read(member, None, image, image_type)
+        finally:
+            await self._forget(user_id, status.message_id)
+        await self._show_reading(member, None, reading, (image, image_type))
+
+    async def _reread(self, member: AssistantMember, project: Project, draft: Draft) -> None:
+        stored = store.project_dir(self._root, project.id) / project.photos[0] if project.photos else None
+        if stored is None or not stored.is_file():
+            await self._ask_photo(member.telegram_id)
+            return
+        kind = "image/png" if stored.suffix == ".png" else "image/jpeg"
+        status = await self._bot.send_message(member.telegram_id, LOOKING)
+        try:
+            reading = await self._read(member, project, stored.read_bytes(), kind)
+        finally:
+            await self._forget(member.telegram_id, status.message_id)
+        await self._show_reading(member, project, reading, None)
+
+    async def _show_reading(
+        self,
+        member: AssistantMember,
+        project: Project | None,
+        reading: dict[str, Any] | None,
+        image: tuple[bytes, str] | None,
+    ) -> None:
+        """What was seen, said back in plain words, with the way on: to the sizes, or try again."""
+        user_id = member.telegram_id
+        again = _keyboard([[_button("📷 Другое фото", "ph")], [_button("🏗 Собрать кнопками", "new")], [_list()]])
+        if reading is None:
+            await send_long(self._bot, user_id, READ_FAILED, again)
+            return
+        kind = kinds.PHOTO
+        try:
+            seen = photo.wall_of(reading, float(kind.width), float(kind.heights[1]), float(kind.depths[1]))
+        except ValueError:
+            await send_long(self._bot, user_id, NOT_FURNITURE, again)
+            return
+        if project is None:
+            project = store.create(self._root, seen.title, user_id)
+            if image is not None:
+                store.add_photo(self._root, project, image[0], "png" if image[1] == "image/png" else "jpg")
+            draft = kinds.start("photo")
+        else:
+            draft = Draft.load(project.piece or kinds.start("photo").dump())
+            project.title = seen.title
+        draft.reading, draft.step = reading, 0
+        draft.settings["title"] = seen.title
+        project.piece = draft.dump()
+        project.status = "talk"
+        store.save(self._root, project)
+        lines = [UNDERSTOOD, *photo.told(seen), "", TO_SIZES]
+        markup = _keyboard(
+            [
+                [_button("✅ Верно, к размерам", "pv", project.number)],
+                [_button("🔁 Посмотреть ещё раз", "rr", project.number), _button("🏗 Кнопками", "new")],
+                [_list()],
+            ]
+        )
+        await send_long(self._bot, user_id, "\n".join(lines), markup)
+
     # ------------------------------------------------------------------ building
 
     def _start_build(self, member: AssistantMember, project: Project) -> None:
@@ -291,7 +429,7 @@ class PieceDesk:
         draft.back, draft.asked = False, ()
         draft.step = len(kinds.steps(draft))  # every question is answered, whichever were asked again
         try:
-            spec = kinds.piece(draft)
+            script, facts, notes = self._made(draft)
         except ValueError as exc:
             await self._offer_changes(user_id, project, draft, f"😿 {exc}")
             return
@@ -301,9 +439,10 @@ class PieceDesk:
         status = await self._bot.send_message(user_id, BUILDING.format(title=project.title))
         try:
             async with ChatActionSender.upload_photo(chat_id=user_id, bot=self._bot):
-                result, notes = await runner.build_piece(
-                    self._root, spec, author=member.name, code=project.id.split("-", 1)[0]
-                )
+                result, _ = await runner.run_script(
+                    self._root, script, title=project.title, author=member.name, code=project.id.split("-", 1)[0],
+                    facts=facts, notes=notes,
+                )  # fmt: skip
         finally:
             await self._forget(user_id, status.message_id)
         project = self._mine(member, number) or project
@@ -313,16 +452,15 @@ class PieceDesk:
             again = _keyboard([[_button("🔁 Собрать", "b", number)], [_list()]])
             await send_long(self._bot, user_id, FAILED.format(why=why), again)
             return
-        version = store.add_version(self._root, project, carcass.script(spec), note="по размерам")
+        version = store.add_version(self._root, project, script, note="по размерам")
         folder = store.version_path(self._root, project.id, version.number)
         made = self._root / result.folder
         for name in VERSION_FILES:
             if (made / name).is_file():
                 shutil.copyfile(made / name, folder / naming.version_file(project.id, version.number, f"_{name}"))
         version.ok, version.stage = True, "sketch"
-        facts = carcass.facts(spec)
         project.summary = facts[0]
-        project.brief.warnings = [note.text for note in notes]
+        project.brief.warnings = notes
         project.status = "brief"
         project.piece = draft.dump()
         store.save(self._root, project)
@@ -333,6 +471,21 @@ class PieceDesk:
             await self._bot.send_photo(user_id, FSInputFile(picture), caption=text, reply_markup=markup)
         else:
             await send_long(self._bot, user_id, text, markup)
+
+    @staticmethod
+    def _made(draft: Draft) -> tuple[str, list[str], list[str]]:
+        """What to build, as the worker's script, the piece in a few lines and its warnings. Raises
+        ValueError with a reason a person understands."""
+        if draft.kind == kinds.PHOTO.code:
+            settings = draft.settings
+            try:
+                built = photo.wall_of(draft.reading or {}, settings["width"], settings["height"], settings["depth"])
+                wall.boards(built)
+            except (KeyError, ValueError) as exc:
+                raise ValueError("Под эти размеры собрать не получается. Проверь ширину, высоту и глубину.") from exc
+            return wall.script(built), wall.facts(built), [note.text for note in wall.advice(built)]
+        spec = kinds.piece(draft)
+        return carcass.script(spec), carcass.facts(spec), [note.text for note in carcass.advice(spec)]
 
     def _file(self, project: Project, version: int, name: str) -> Path | None:
         folder = store.version_path(self._root, project.id, version)
@@ -388,7 +541,7 @@ class PieceDesk:
 
     async def _copy(self, member: AssistantMember, source: Project, draft: Draft) -> None:
         project = store.create(self._root, f"{source.title} — вариант", member.telegram_id)
-        copy = Draft(draft.kind, dict(draft.settings), len(kinds.steps(Draft(draft.kind))))
+        copy = Draft(draft.kind, dict(draft.settings), len(kinds.steps(Draft(draft.kind))), reading=draft.reading)
         copy.settings["title"] = project.title
         project.piece = copy.dump()
         project.based_on = store.BasedOn(project=source.id, version=self._latest(source) or 0, title=source.title)

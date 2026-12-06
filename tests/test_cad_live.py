@@ -18,9 +18,10 @@ import pytest
 from ezdxf.filemanagement import readfile
 from pypdf import PdfReader
 
-from lunagpt.cad import carcass, jobs, store
+from lunagpt.cad import carcass, jobs, store, wall
 from lunagpt.cad.carcass import Carcass
 from lunagpt.cad.jobs import BuildJob, BuildResult, Requirements, RunJob, RunResult
+from lunagpt.cad.wall import Column, Tier, Wall
 
 RUNTIME = Path(os.environ.get("CAD_RUNTIME_DIR", "/data/luna-cad/runtime"))
 IMAGE = "lunagpt-cad:local"
@@ -197,6 +198,17 @@ RUNS["chest"] = carcass.script(
 RUNS["wardrobe"] = carcass.script(
     Carcass(title="Шкаф", width=1000, height=2100, depth=600, shelves=1, rail=True, doors=2, holds="clothes")
 )
+RUNS["hall"] = wall.script(
+    Wall(
+        title="Прихожая", width=2400, height=2600, depth=420, bench=True, fronts="frame", handle="knob",
+        columns=[
+            Column(share=0.4, tiers=[Tier(part="open"), Tier(part="niche", back="slats", hooks=3),
+                                     Tier(part="wall_cabinet", doors=2)]),
+            Column(share=0.6, tiers=[Tier(part="drawers", drawers=2), Tier(part="niche"),
+                                     Tier(part="wall_cabinet", doors=2)]),
+        ],
+    )
+)  # fmt: skip
 RUNS["from_sizes"] = carcass.script(
     Carcass(title="Тумба", width=800, height=850, depth=500, shelves=1, doors=2, plinth=100, holds="dishes")
 )
@@ -412,3 +424,12 @@ def test_drawers_and_a_rail_come_out_whole_with_every_part_findable(runs: dict[s
     wardrobe = _drawing(runs, "wardrobe")
     rods = [line for line in wardrobe["specification"] if line["name"].startswith("Штанга")]
     assert [(line["name"], line["bought"], line["quantity"]) for line in rods] == [("Штанга Ø25 × 966 мм", True, 1)]
+
+
+def test_a_wall_of_furniture_comes_out_whole_with_every_part_findable(runs: dict[str, tuple[RunResult, Path]]) -> None:
+    result, root = runs["hall"]
+    assert result.ok and result.intersections == [] and all(part.valid for part in result.parts)
+    assert result.paper.not_shown == [] and result.paper.passport_error == ""
+    assert not (root / result.folder / "show_error.txt").exists()
+    names = {line["name"] for line in _drawing(runs, "hall")["specification"]}
+    assert {"Сиденье", "Рейка", "Крючок", "Стойка"} <= names
