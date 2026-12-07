@@ -166,11 +166,11 @@ async def test_a_wardrobe_from_sizes_to_its_passport(world: World) -> None:
     assert spec.material == "ЛДСП 16 мм, дуб светлый" and spec.door_material == "ЛДСП 16 мм, олива"
     assert job.title == "Шкаф с дверями" and job.author == "Мария" and job.code == "P001"
     caption, markup = w.photo()
-    assert caption.startswith("🚪 Шкаф с дверями\n800 × 2100 × 416 мм")
+    assert caption.startswith("🚪 Шкаф с дверями\n800 × 416 × 2100 мм (ширина × глубина × высота)")
     assert "⚠️ Полка 768 мм под «книги» прогнётся" in caption and "⚠️ Вещь высокая" in caption
     assert caption.endswith("Собираем так?") and titles(markup) == ["✅ Делаем", "✏️ Изменить", "← Проекты"]
     project = w.project()
-    assert project.status == "brief" and project.summary == "800 × 2100 × 416 мм"
+    assert project.status == "brief" and project.summary == "800 × 416 × 2100 мм (ширина × глубина × высота)"
     assert (store.version_path(w.root, project.id, 1) / "P001-shkaf-s-dveryami_v01_passport.pdf").is_file()
 
     done = await w.press(markup, "✅ Делаем", caption=caption)
@@ -211,7 +211,7 @@ async def test_a_wardrobe_from_sizes_to_its_passport(world: World) -> None:
 
     # The list shows it finished, with its size; it opens as its picture and what can be done with it.
     lines, library = w.desk.library(member(), "d")
-    assert "• Шкаф с дверями — ✅ готов · 800 × 2100 × 416 мм" in lines
+    assert "• Шкаф с дверями — ✅ готов · 800 × 416 × 2100 мм" in lines
     await w.press(library, "Шкаф с дверями")
     caption, markup = w.photo()
     assert titles(markup) == [
@@ -415,9 +415,10 @@ async def test_a_hall_from_a_photo_is_read_once_said_back_and_built_to_the_place
     assert "📦 Что будет на полках?" in text and titles(held)[:4] == ["📚 Книги", "🍽 Посуда", "🧺 Вещи", "👕 Бельё"]
     callback = await w.press(held, "🧺 Вещи")
     (job,) = w.built
-    assert "Part.makeCylinder" in job.script and "'Сиденье'" in job.script and job.facts[0].startswith("2400 × 2590")
+    assert "Part.makeCylinder" in job.script and "'Сиденье'" in job.script
+    assert job.facts[0].startswith("240 × 45 × 259 см")
     caption, markup = w.photo()
-    assert caption.startswith("📷 Прихожая со скамьёй\n2400 × 2590 × 450 мм, 2 зоны по ширине")
+    assert caption.startswith("📷 Прихожая со скамьёй\n240 × 45 × 259 см (ширина × глубина × высота), 2 зоны по ширине")
     assert "⚠️ Верхние шкафы вешают на монтажную шину" in caption and titles(markup)[0] == "✅ Делаем"
 
     # The look of a piece from a photo may be changed like any other's.
@@ -470,7 +471,7 @@ async def test_a_piece_from_a_photo_is_measured_itself_not_to_the_ceiling(world:
     assert "Высота самой вещи" in text and titles(heights)[:3] == ["750", "850", "1000"]  # a chest's heights
     callback = await w.press(heights, "1000")
     await w.press(w.screen(callback)[1], "450")
-    assert w.built[-1].facts[0] == "800 × 1000 × 450 мм, 1 зона по ширине" and "Ящиков 6" in w.built[-1].facts
+    assert w.built[-1].facts[0] == "80 × 45 × 100 см (ширина × глубина × высота)" and "Ящиков 6" in w.built[-1].facts
 
 
 async def test_a_second_tap_does_not_do_the_work_twice(world: World) -> None:

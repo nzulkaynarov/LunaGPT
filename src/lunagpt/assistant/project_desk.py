@@ -23,7 +23,7 @@ from lunagpt.assistant import maker_desk, piece_desk, project_card, project_llm
 from lunagpt.assistant.project_card import Card, sizes_line
 from lunagpt.assistant.project_llm import CallFn
 from lunagpt.assistant.telegram import Previews, edit_screen, remove_menu, send_long, send_prompt
-from lunagpt.cad import store
+from lunagpt.cad import sizes, store
 from lunagpt.cad.store import Project
 from lunagpt.models import AssistantMember
 
@@ -95,7 +95,7 @@ def label(project: Project) -> str:
 
 def size_of(project: Project) -> str:
     if project.piece is not None:
-        return project.summary
+        return sizes.restated(project.summary).split(" (", 1)[0]
     plan = project.contract or {}
     if all(isinstance(plan.get(k), int | float) for k in ("width_mm", "depth_mm", "height_mm")):
         return sizes_line(plan).split(" (", 1)[0]

@@ -69,7 +69,8 @@ def test_the_parts_of_a_hall() -> None:
     )
     said = [note.text for note in wall.advice(HALL)]
     assert any("монтажную шину" in note for note in said) and any("делают в цехе на станке" in note for note in said)
-    assert wall.facts(HALL)[:2] == ["2600 × 2590 × 420 мм, 3 зоны по ширине", "Дверей 8, крючков 4"]
+    sizes = "260 × 42 × 259 см (ширина × глубина × высота), 3 зоны по ширине"
+    assert wall.facts(HALL)[:2] == [sizes, "Дверей 8, крючков 4"]
 
 
 def test_a_reading_becomes_a_wall_fitted_to_the_place() -> None:
@@ -135,7 +136,7 @@ def test_a_piece_on_its_own_is_built_to_its_own_height_not_the_ceiling() -> None
     built = photo.wall_of(chest, 800, 1100, 480)
     assert built.layout == "piece" and not built.bench and top(built) == 1100
     assert sum(b.kind == "front" for b in wall.boards(built)) == 6
-    assert wall.facts(built)[0] == "800 × 1100 × 480 мм, 1 зона по ширине"
+    assert wall.facts(built)[0] == "80 × 48 × 110 см (ширина × глубина × высота)"
     assert not any("монтажную шину" in note.text for note in wall.advice(built))  # nothing hangs
     assert photo.told(built)[0] == "Отдельная вещь"
     stand = {**chest, "piece": "stand", "columns": [

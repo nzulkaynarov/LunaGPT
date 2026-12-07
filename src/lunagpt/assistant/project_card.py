@@ -36,7 +36,7 @@ from aiogram.utils.chat_action import ChatActionSender
 
 from lunagpt.assistant import model_files
 from lunagpt.assistant.telegram import remove_menu, send_long
-from lunagpt.cad import buying, kinds, naming, store
+from lunagpt.cad import buying, kinds, naming, sizes, store
 from lunagpt.cad.store import Project, Version
 from lunagpt.config import settings
 from lunagpt.models import AssistantMember
@@ -120,10 +120,7 @@ def fit(text: str, limit: int = CAPTION_LIMIT) -> str:
 
 def sizes_line(plan: dict[str, Any]) -> str:
     """The sizes in the words a person uses: centimetres, width × depth × height."""
-    width, depth, height = (float(plan[key]) for key in ("width_mm", "depth_mm", "height_mm"))
-    if all(v % 10 == 0 for v in (width, depth, height)):
-        return f"{width / 10:g} × {depth / 10:g} × {height / 10:g} см (ширина × глубина × высота)"
-    return f"{width:g} × {depth:g} × {height:g} мм (ширина × глубина × высота)"
+    return sizes.overall(*(float(plan[key]) for key in ("width_mm", "depth_mm", "height_mm")))
 
 
 def report_lines(report: dict[str, Any]) -> list[str]:
@@ -150,6 +147,15 @@ def report_lines(report: dict[str, Any]) -> list[str]:
 def way(project: Project) -> str:
     """Whose buttons change the piece: the ready schemes' ("pz") or the engineer's ("mk")."""
     return "pz" if project.piece is not None else "mk"
+
+
+GENERIC_NOTES = {"эскиз", "готовый вариант", "новая версия", "по размерам"}  # said nothing of the version
+
+
+def said(version: Version) -> str:
+    """What tells a version from the others in the list: the person's words or its sizes, not its stage again."""
+    note = version.note.split(" (", 1)[0].strip()
+    return "" if note in GENERIC_NOTES else note
 
 
 def shown(project: Project) -> Version | None:
@@ -264,7 +270,7 @@ class Card:
         if all(isinstance(plan.get(k), int | float) for k in ("width_mm", "depth_mm", "height_mm")):
             head.append(sizes_line(plan))
         if project.summary:
-            head.append(project.summary)
+            head.append(sizes.restated(project.summary))
         state = "📥 в архиве" if project.archived else STATUS.get(project.status, "")
         if not self._agreed(project):
             state = WAITING
@@ -426,7 +432,7 @@ class Card:
             await send_long(self._bot, member.telegram_id, NO_PRICE)
             return
         plan = project.contract or {}
-        overall = project.summary
+        overall = sizes.restated(project.summary)
         if all(isinstance(plan.get(k), int | float) for k in ("width_mm", "depth_mm", "height_mm")):
             overall = sizes_line(plan)
         place = self._place_of(member) if self._place_of is not None else ""
@@ -450,7 +456,7 @@ class Card:
         buttons = []
         for version in store.built_versions(project):
             mark = " · текущая" if current is not None and version.number == current.number else ""
-            note = f": {version.note}" if version.note else ""
+            note = f": {said(version)}" if said(version) else ""
             lines.append(f"Версия {version.number} — {STAGES.get(version.stage, 'эскиз')}{note}{mark}")
             buttons.append(_button(f"Версия {version.number}", "v", project.number, version.number))
         rows = [*_rows(buttons, 3), [_button("← К проекту", "o", project.number)]]
@@ -474,7 +480,7 @@ class Card:
         if self._restorable(project, version):
             rows.append([_button("↩️ Сделать текущей", "vc", project.number, number)])
         rows.append([_button("← Версии", "vs", project.number, "b")])
-        note = f": {version.note}" if version.note else ""
+        note = f": {said(version)}" if said(version) else ""
         caption = VERSION.format(number=number, title=project.title) + f" — {STAGES.get(version.stage, 'эскиз')}{note}"
         if message is not None:
             with contextlib.suppress(TelegramAPIError):

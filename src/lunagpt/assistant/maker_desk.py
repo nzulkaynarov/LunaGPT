@@ -38,7 +38,7 @@ from lunagpt.assistant.engineer import Contract, Outcome
 from lunagpt.assistant.project_card import Card, fit, sizes_line
 from lunagpt.assistant.project_llm import CallFn
 from lunagpt.assistant.telegram import edit_screen, remove_menu, send_long, send_prompt
-from lunagpt.cad import jobs, naming, runner, store
+from lunagpt.cad import jobs, naming, runner, sizes, store
 from lunagpt.cad.jobs import RunResult
 from lunagpt.cad.materials import DECORS, SHEETS
 from lunagpt.cad.store import BasedOn, Job, Project, Question
@@ -78,6 +78,7 @@ SKETCH_HEAD = "📐 Эскиз «{title}», версия {version}"
 TO_FINAL = "Если так, доведу до готового: проверка по пунктам, чертежи, паспорт, распил. Обычно 3–8 минут."
 FINAL_HEAD = "✅ «{title}» готов"
 PARTIAL_HEAD = "⚠️ «{title}»: документы готовы, но проверка подтвердила не всё"
+NO_PASSPORT = "⚠️ Паспорт для людей в этот раз не собрался. Чертежи, распил и 3D-модель есть."
 COPIED = "🧬 «{title}» — новый проект на основе «{source}», оригинал не трону. Вот его план: поправь, что нужно."
 CHANGE_PROMPT = "✏️ Напиши, что поменять, ответом на это сообщение: «шире, 140 см», «без ящиков», «белый»."
 ANSWER_HINT = "Выбери вариант или ответь своими словами."
@@ -260,7 +261,7 @@ def measured(result: RunResult) -> str:
     size = result.overall_mm
     if not all(axis in size for axis in ("x", "y", "z")):
         return ""
-    return f"{size['x']:.0f} × {size['y']:.0f} × {size['z']:.0f} мм"
+    return sizes.overall(*(float(round(size[axis])) for axis in ("x", "y", "z")))  # x across, y back, z up
 
 
 def report_of(outcome: Outcome) -> dict[str, Any]:
@@ -756,7 +757,7 @@ class MakerDesk:
             await send_long(self._bot, user_id, FAILED.format(why=why), again)
             return
         project = store.load(self._root, project.id) or project
-        version = self._keep(project, outcome.script, outcome.result, "эскиз", "sketch")
+        version = self._keep(project, outcome.script, outcome.result, measured(outcome.result), "sketch")
         project.summary = outcome.summary or plan.get("what", "")
         project.status, project.job, project.failure = "sketch", None, ""
         store.save(self._root, project)
@@ -810,7 +811,7 @@ class MakerDesk:
             await send_long(self._bot, user_id, FAILED.format(why=why), again)
             return
         project = store.load(self._root, project.id) or project
-        number = self._keep(project, outcome.script, result, "готовый вариант", "final")
+        number = self._keep(project, outcome.script, result, measured(result), "final")
         chosen = project.version(number)
         if chosen is not None:
             chosen.approved = True
@@ -820,8 +821,11 @@ class MakerDesk:
         project.made = dict(plan)
         project.status, project.job, project.failure = "done", None, ""
         store.save(self._root, project)
-        head = FINAL_HEAD if outcome.accepted else PARTIAL_HEAD
-        await self._card.show(user_id, project, head.format(title=project.title))
+        head = (FINAL_HEAD if outcome.accepted else PARTIAL_HEAD).format(title=project.title)
+        if not (self._root / result.folder / "passport.pdf").is_file():  # the drawings stand; the passport is missing
+            logger.warning("the passport of %s v%s failed: %s", project.id, number, result.paper.passport_error)
+            head += f"\n{NO_PASSPORT}"
+        await self._card.show(user_id, project, head)
 
     def _keep(self, project: Project, script: str, result: RunResult, note: str, stage: str) -> int:
         """A built model becomes a version of the project, with its files copied out of the scratch folder."""

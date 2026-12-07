@@ -21,7 +21,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from lunagpt.cad import carcass
+from lunagpt.cad import carcass, sizes
 from lunagpt.cad.carcass import Advice, Board, Carcass, Holds
 
 Layout = Literal["wall", "kitchen", "piece"]
@@ -359,7 +359,9 @@ def hung(wall: Wall) -> bool:
 def facts(wall: Wall) -> list[str]:
     every = boards(wall)
     count = {kind: sum(b.kind == kind for b in every) for kind in ("door", "front", "hook")}
-    out = [f"{wall.width:g} × {top_of(wall):g} × {wall.depth:g} мм, {zones(len(wall.columns))} по ширине"]
+    out = [sizes.overall(wall.width, wall.depth, top_of(wall))]
+    if len(wall.columns) > 1:
+        out[0] += f", {zones(len(wall.columns))} по ширине"
     parts = []
     if count["door"]:
         parts.append(f"дверей {count['door']}")

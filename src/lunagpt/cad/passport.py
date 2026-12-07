@@ -428,18 +428,31 @@ def sizes(c: Canvas, drawing: dict[str, Any], info: Info, sheet: int, of: int) -
     listed = [f"{line['name']} — {line['quantity']} шт." for line in made[:MAX_LISTED]]
     buy = [wrapped for line in bought(drawing) for wrapped in _wrap(line, H_BODY, third - 3.0)]
     warn = sum(len(_wrap(note, H_BODY, third - 5.0)) + 0.3 for note in info.notes)
-    # The lists take what they need, warnings included; the views get the rest.
-    lower = floor + 9.0 + LINE_STEP * max(len(listed) + (len(made) > MAX_LISTED), len(buy), warn)
-    views, k, places = _fitting(every, names, right - left, top - lower)
+    # The lists take what they need, warnings included, and the views get the rest. A big piece with long
+    # lists gets fewer lines under its views: every part is on «Детали», what to buy and every warning on
+    # «Как собрать» (when there is one), so a passport with shorter lists is better than none.
+    wanted = max(len(listed) + (len(made) > MAX_LISTED), len(buy), warn)
+    for rows in sorted({wanted, *(cap for cap in LIST_CAPS if cap < wanted)}, reverse=True):
+        lower = floor + 9.0 + LINE_STEP * rows
+        try:
+            views, k, places = _fitting(every, names, right - left, top - lower)
+            break
+        except ValueError:
+            continue
+    else:
+        raise ValueError("not even one view fits the sheet")
     for view, (x, y) in zip(views, places, strict=True):
         _view(c, view, left + x, lower + y, k)
         _badges(c, view, left + x, lower + y, k, names)
     y = _heading(c, "Детали", left, lower - 5.0, third)
+    room = max(int(rows), 1)
+    if len(listed) > room or len(made) > len(listed):
+        listed = listed[: room - 1]  # the last line says where the rest is
     for line, text in zip(made, listed, strict=False):
         _text(c, names[line["position"]], left + 1.6, y, H_BODY, INK, anchor="middle", bold=True)
         _text(c, text, left + 6.0, y, H_BODY, INK)
         y -= LINE_STEP
-    if len(made) > MAX_LISTED:
+    if len(made) > len(listed):
         _text(c, "Остальные — на листе «Детали».", left, y, H_BODY, SOFT)
     x = left + third + 8.0
     y = _heading(c, "Что купить", x, lower - 5.0, third)
@@ -456,6 +469,7 @@ def sizes(c: Canvas, drawing: dict[str, Any], info: Info, sheet: int, of: int) -
 
 
 MAX_LISTED = 8
+LIST_CAPS = (12, 8, 5, 3)  # lines under the views of the sizes sheet when the views need the room
 TABLE = (
     ("", 10.0),
     ("Деталь", 78.0),

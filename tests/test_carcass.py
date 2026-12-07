@@ -53,8 +53,15 @@ def test_doors_and_a_plinth_change_only_what_they_must() -> None:
 
 
 def test_the_piece_is_told_in_a_few_lines_and_shown_with_its_doors_open() -> None:
-    assert carcass.facts(CABINET) == ["800 × 850 × 516 мм", "Полок: 1, между ними 351 мм", "Дверей: 2", "Цоколь 100 мм"]
-    assert carcass.facts(SHELVING)[:2] == ["900 × 1800 × 300 мм", "Секций: 2, каждая 426 мм шириной"]
+    said = [
+        "800 × 516 × 850 мм (ширина × глубина × высота)",
+        "Полок: 1, между ними 351 мм",
+        "Дверей: 2",
+        "Цоколь 100 мм",
+    ]
+    assert carcass.facts(CABINET) == said
+    sections = "Секций: 2, каждая 426 мм шириной"
+    assert carcass.facts(SHELVING)[:2] == ["90 × 30 × 180 см (ширина × глубина × высота)", sections]
     text = carcass.script(CABINET)
     for pose in (
         "pose('Дверь 1', (2, -16, 0), (0, 0, 1), -112)", "pose('Ручка 1', (2, -16, 0), (0, 0, 1), -112)",
@@ -197,7 +204,7 @@ def test_a_rail_hangs_under_the_hat_shelf_at_the_heights_the_norm_allows() -> No
 def test_a_worktop_lies_over_the_fronts_and_its_height_is_checked() -> None:
     (top,) = [b for b in carcass.boards(KITCHEN) if b.kind == "worktop"]
     assert top.size == (600, 596, 38) and top.at == (0, -36, 822)  # 20 mm in front of the drawer fronts
-    assert carcass.facts(KITCHEN)[0] == "600 × 860 × 596 мм"
+    assert carcass.facts(KITCHEN)[0] == "600 × 596 × 860 мм (ширина × глубина × высота)"
     assert not any("столешницы" in a.text for a in carcass.advice(KITCHEN))  # 860 is within 850-900
     high = KITCHEN.model_copy(update={"height": 900})
     assert any("Для кухни норма — от 850 до 900 мм" in a.text for a in carcass.advice(high))
