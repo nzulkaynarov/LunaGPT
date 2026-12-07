@@ -390,6 +390,17 @@ def advice(wall: Wall) -> list[Advice]:
         for note in carcass.advice(spec):
             if "Вещь высокая" not in note.text and note.text not in [a.text for a in out]:
                 out.append(note)
+        if spec.partitions and spec.shelves:  # not in the photo: put in so the shelves hold what they carry
+            whole = carcass.section_width(spec.model_copy(update={"partitions": 0}))
+            out.append(
+                Advice(
+                    f"В «{spec.title}» поставила перегородку, которой нет на фото: полка {whole:.0f} мм под "
+                    f"«{carcass.HOLDS[spec.holds]}» прогнулась бы, для плиты {spec.board:.0f} мм предел около "
+                    f"{carcass.shelf_limit(spec):.0f} мм.",
+                    "расчёт по норме прогиба ГОСТ 16371-2014, п. 5.2.30",
+                    "calculation",
+                )
+            )
     if hung(wall):
         out.append(
             Advice(

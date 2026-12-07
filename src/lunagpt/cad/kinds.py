@@ -132,6 +132,22 @@ PHOTO_KINDS: dict[str, Kind] = {
 }  # fmt: skip
 
 
+# The parts of a photo that have shelves in them. What the shelves carry decides how long one may be,
+# and a photo does not show whether it is books or towels, so it is asked.
+SHELVED_PARTS = frozenset({"open_shelves", "open_niche", "wall_cabinet", "base_cabinet", "tall_cabinet"})
+
+
+def shelved(reading: dict[str, Any] | None) -> bool:
+    """Whether the furniture read from a photo has shelves."""
+    columns = reading.get("columns") if isinstance(reading, dict) else None
+    for column in columns if isinstance(columns, list) else []:
+        tiers = column.get("tiers") if isinstance(column, dict) else None
+        for tier in tiers if isinstance(tiers, list) else []:
+            if isinstance(tier, dict) and (tier.get("part") in SHELVED_PARTS or tier.get("shelves")):
+                return True
+    return False
+
+
 def photo_kind(layout: str, piece: str) -> str:
     """The kind whose sizes are asked for furniture read from a photo."""
     return "photo-kitchen" if layout == "kitchen" else f"photo-{piece}" if layout == "piece" else "photo"
@@ -190,7 +206,11 @@ def start(code: str) -> Draft:
 def steps(draft: Draft) -> tuple[str, ...]:
     if draft.asked:
         return draft.asked
-    return ("width", "height", "depth", *kind_of(draft.kind).steps)
+    return ("width", "height", "depth", *kind_of(draft.kind).steps, *_photo_steps(draft))
+
+
+def _photo_steps(draft: Draft) -> tuple[str, ...]:
+    return ("holds",) if is_photo(draft.kind) and shelved(draft.reading) else ()
 
 
 def current(draft: Draft) -> str | None:
@@ -312,7 +332,7 @@ def revisit(draft: Draft, change: str) -> None:
 
 def _all(draft: Draft) -> tuple[str, ...]:
     kind = kind_of(draft.kind)
-    return ("width", "height", "depth", *kind.steps, *kind.later)
+    return ("width", "height", "depth", *kind.steps, *_photo_steps(draft), *kind.later)
 
 
 def changes(draft: Draft) -> list[tuple[str, str]]:

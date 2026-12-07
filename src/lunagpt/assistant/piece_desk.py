@@ -195,9 +195,10 @@ def reference(reading: dict[str, Any]) -> tuple[float, float, float]:
 
 
 def look(built: Wall, settings: dict[str, Any]) -> Wall:
-    """The wall with the colours, handles and fronts a person chose instead of the photo's."""
+    """The wall with the colours, handles and fronts a person chose instead of the photo's, and what its
+    shelves carry, which the photo cannot show."""
     chosen: dict[str, Any] = {
-        key: settings[key] for key in ("material", "door_material", "handle", "fronts") if key in settings
+        key: settings[key] for key in ("material", "door_material", "handle", "fronts", "holds") if key in settings
     }
     for key in ("color", "door_color"):
         if key in settings:
