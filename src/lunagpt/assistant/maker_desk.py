@@ -45,7 +45,7 @@ from lunagpt.models import AssistantMember
 
 logger = logging.getLogger("lunagpt.assistant.maker")
 
-PREFIX = "pm"
+PREFIX = "mk"  # "pm" belongs to the people money buttons
 LIST = "pj:l:a:0"  # back to the projects list, which project_desk draws
 PLANNER_MODEL = "luna-smart"
 PLANNER_TOKENS = 3000
