@@ -73,6 +73,7 @@ CHANGE = "✏️ Что поменять в «{title}»?"
 COPIED = "🧬 «{title}» — новый проект на основе «{source}». Что поменяем?"
 NOT_YOURS = "Этот проект не найден среди твоих."
 STALE = "Эта кнопка уже не действует. Вот проект сейчас."
+DRAWINGS = "📐 Чертежи «{title}» по ЕСКД: сборочный чертёж, спецификация и чертежи деталей. Это для мастера."
 SEND_PHOTO = (
     "📷 Пришли фото или опиши словами, что хочешь сделать, ответом на это сообщение: «письменный стол с двумя "
     "ящиками», «кровать с ящиками под матрас 160 × 200»."
@@ -333,6 +334,8 @@ class PieceDesk:
             await self._cut_list(user_id, project)
         elif code == "pdf":
             await self._passport(user_id, project)
+        elif code == "dwg":
+            await self._drawings(user_id, project)
         elif code == "3d":
             rows = [[_button(f.button, "f3", project.number, f.code)] for f in model_files.FORMATS]
             await send_long(self._bot, user_id, model_files.CHOOSE.format(title=project.title), _keyboard(rows))
@@ -812,13 +815,26 @@ class PieceDesk:
             return
         markup = _keyboard(
             [
-                [_button("📋 Распил", "cut", project.number), _button(model_files.BUTTON, "3d", project.number)],
-                [_button("🧬 Похожую", "sim", project.number), _list()],
+                [_button("📋 Распил", "cut", project.number), _button("📐 Чертежи", "dwg", project.number)],
+                [_button(model_files.BUTTON, "3d", project.number), _button("🧬 Похожую", "sim", project.number)],
+                [_list()],
             ]
         )
         name = naming.version_file(project.id, version or 0, ".pdf")
         await self._bot.send_document(
             chat_id, FSInputFile(path, filename=name), caption=PASSPORT.format(title=project.title), reply_markup=markup
+        )
+
+    async def _drawings(self, chat_id: int, project: Project) -> None:
+        """The strict set for a craftsman: assembly drawing, specification, drawings of the parts."""
+        version = self._latest(project)
+        path = self._file(project, version, "drawings.pdf") if version is not None else None
+        if path is None:
+            await self.open(chat_id, project, None, STALE)
+            return
+        name = naming.version_file(project.id, version or 0, "_chertezhi.pdf")
+        await self._bot.send_document(
+            chat_id, FSInputFile(path, filename=name), caption=DRAWINGS.format(title=project.title)
         )
 
     async def _model(self, chat_id: int, project: Project, code: str) -> None:
@@ -887,14 +903,15 @@ class PieceDesk:
         if message is not None:
             await self._forget(chat_id, message.message_id)
         rows = [
-            [_button("📄 Паспорт", "pdf", project.number), _button(model_files.BUTTON, "3d", project.number)],
-            [_button("✏️ Изменить", "ch", project.number), _button("🧬 Похожую", "sim", project.number)],
+            [_button("📄 Паспорт", "pdf", project.number), _button("📐 Чертежи", "dwg", project.number)],
+            [_button(model_files.BUTTON, "3d", project.number), _button("✏️ Изменить", "ch", project.number)],
             [
+                _button("🧬 Похожую", "sim", project.number),
                 _button("↩️ Вернуть", "arc", project.number, 0)
                 if project.archived
                 else _button("📥 В архив", "arc", project.number, 1),
-                _list(),
             ],
+            [_list()],
         ]
         facts = [project.summary] if project.summary else []
         text = caption(project, facts, project.brief.warnings, note)
