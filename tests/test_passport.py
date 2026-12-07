@@ -182,3 +182,17 @@ def test_views_too_big_to_stand_four_in_a_row_leave_out_the_last_rather_than_the
     assert [page["title"] for page in pages] == ["Размеры и что внутри", "Детали для распила"]
     sizes = pages_of(tmp_path / "passport.pdf")[0]
     assert "Ряд 1" in sizes and "Ряд 4" not in sizes  # the first views stay, the last ones go
+
+
+def test_a_tall_piece_with_long_warnings_shortens_its_lists_rather_than_lose_the_passport(tmp_path: Path) -> None:
+    """The owner's hall and workbench, 2026-12-07: the warnings took the sheet and no view was left room."""
+    height = [{"a": [0, 0], "b": [0, 2490], "side": "left", "row": 0, "value": 2490.0}]
+    tall = {
+        **DRAWING,
+        "sheets": [{"title": "Общий вид", "views": [view("front", (1800, 2490), "Вид спереди", height)]}],
+    }
+    said = "Верхние шкафы вешают на монтажную шину или навесы в бетон или кирпич; в гипсокартон — только на закладные."
+    info = passport.Info(title="Прихожая", notes=[said] * 9, steps=["Собрать корпуса.", "Повесить верхние шкафы."])
+    pages = passport.album(tmp_path / "passport.pdf", tall, info, None)
+    assert [page["title"] for page in pages][0] == "Размеры и что внутри" and pages[-1]["title"] == "Как собрать"
+    assert "Вид спереди" in pages_of(tmp_path / "passport.pdf")[0]

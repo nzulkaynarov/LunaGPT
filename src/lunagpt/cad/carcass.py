@@ -17,6 +17,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from lunagpt.cad import sizes
+
 BACK_MM = 4.0  # the hardboard back
 DOOR_GAP_MM = 2.0  # ГОСТ 16371-2014, п. 5.2.2: a door's gap is at most 2 mm a side
 HANDLE_MM = (12.0, 26.0, 160.0)  # a plain bar handle: across, standing off the door, tall
@@ -336,7 +338,7 @@ def facts(spec: Carcass) -> list[str]:
     sections = spec.partitions + 1
     front = spec.board if spec.doors or spec.drawers else 0.0
     deep = spec.depth + front + (WORKTOP_OVERHANG_MM if spec.worktop else 0.0)
-    out = [f"{spec.width:g} × {spec.height + spec.worktop:g} × {deep:g} мм"]
+    out = [sizes.overall(spec.width, deep, spec.height + spec.worktop)]
     if sections > 1:
         out.append(f"Секций: {sections}, каждая {section_width(spec):.0f} мм шириной")
     if spec.shelves and not spec.rail:

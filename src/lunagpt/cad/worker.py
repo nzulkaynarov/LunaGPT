@@ -111,6 +111,10 @@ def _paper(root: Path, folder: Path, job: RunJob) -> Paper:
     )
     shots = [folder / name for name in PICTURES if (folder / name).is_file()]
     paper.pictures = [str(shot.relative_to(root)) for shot in shots]
+    try:  # the cut list needs only the drawing, so it is there even when the passport cannot be made
+        (folder / CUT_LIST).write_text(passport.cut_csv(drawing), encoding="utf-8")
+    except Exception:
+        logger.exception("the cut list of run %s failed", job.id)
     try:
         card = passport.Info(
             title=job.title or "Изделие",
@@ -122,7 +126,6 @@ def _paper(root: Path, folder: Path, job: RunJob) -> Paper:
         )
         paper.passport_sheets = passport.album(folder / "passport.pdf", drawing, card, shots)
         paper.passport = str((folder / "passport.pdf").relative_to(root))
-        (folder / CUT_LIST).write_text(passport.cut_csv(drawing), encoding="utf-8")
     except Exception as exc:
         logger.exception("the passport of run %s failed", job.id)
         paper.passport_error = f"{type(exc).__name__}: {exc}"[:300]

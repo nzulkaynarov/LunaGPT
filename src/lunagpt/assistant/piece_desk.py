@@ -728,7 +728,7 @@ class PieceDesk:
             logger.warning("piece %s failed: %s %s", project.id, result.error, result.paper.passport_error)
             await send_long(self._bot, user_id, FAILED.format(why=said), again)
             return
-        version = store.add_version(self._root, project, script, note="по размерам")
+        version = store.add_version(self._root, project, script, note=facts[0] if facts else "по размерам")
         folder = store.version_path(self._root, project.id, version.number)
         made = self._root / result.folder
         for name in VERSION_FILES:

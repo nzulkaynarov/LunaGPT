@@ -16,7 +16,7 @@ from telegram_fakes import fake_bot, last_sent, pressed
 
 from lunagpt.assistant import project_card, project_desk
 from lunagpt.assistant.project_desk import ProjectDesk
-from lunagpt.cad import gate, jobs, naming, store
+from lunagpt.cad import gate, jobs, naming, sizes, store
 from lunagpt.cad.jobs import Requirements
 from lunagpt.cad.store import Brief, Turn
 from lunagpt.models import AssistantMember
@@ -454,3 +454,13 @@ async def test_the_chat_model_may_offer_or_find_a_project_only_for_who_has_the_s
 
     for other in (member(OTHER, "adult", "Тимур"), member(33, "kid", "Аня")):
         assert not {"offer_project", "find_project"} & {a.name for a in await context.actions(other)}
+
+
+def test_sizes_are_said_one_way_whichever_way_the_piece_was_made() -> None:
+    """Both ways and the summaries kept before say width × depth × height, in centimetres when whole."""
+    assert sizes.overall(1500, 600, 900) == "150 × 60 × 90 см (ширина × глубина × высота)"
+    assert sizes.overall(800, 416, 2100) == "800 × 416 × 2100 мм (ширина × глубина × высота)"
+    assert sizes.restated("800 × 2000 × 400 мм, 1 зона по ширине") == sizes.overall(800, 400, 2000)
+    assert sizes.restated("2600 × 2590 × 420 мм, 3 зоны по ширине").endswith("высота), 3 зоны по ширине")
+    kept = sizes.overall(801, 400, 2000)
+    assert sizes.restated(kept) == kept and sizes.restated("Рабочий стол") == "Рабочий стол"

@@ -55,6 +55,7 @@ class World:
         self.bot.send_message = AsyncMock(return_value=MagicMock(message_id=500))
         self.planner: list[Any] = []  # what the planner answers, in turn
         self.checker_says = "yes"
+        self.no_passport = False  # the worker made the drawings but not the passport
         self.engineer_calls = 0
         self.checker_calls = 0
         self.planner_saw: list[Any] = []
@@ -92,7 +93,8 @@ class World:
         folder = jobs.work_dir(root, f"run{len(self.runs)}")
         folder.mkdir(parents=True, exist_ok=True)
         for name in ("show.png", "look_1.png", "passport.pdf", "drawings.pdf", "model.glb", "model.usdz", "model.step"):
-            (folder / name).write_bytes(b"file")
+            if name != "passport.pdf" or not self.no_passport:
+                (folder / name).write_bytes(b"file")
         (folder / "cut.csv").write_text("деталь;размер", encoding="utf-8")
         part = Shown(name="Столешница", size_mm=[1200, 600, 18], at_mm=[0, 0, 732])
         result = RunResult(
@@ -155,7 +157,7 @@ async def test_from_words_to_the_final_with_the_checker_report_and_files(world: 
     assert w.project().status == "brief" and titles(plan) == ["✅ Делаем", "✏️ Поправить", "← Проекты", "🗑 Удалить"]
     await w.press(plan, "✅ Делаем")
     caption, sketch = w.photo()
-    assert caption.startswith("📐 Эскиз «Письменный стол», версия 1") and "1200 × 600 × 750 мм" in caption
+    assert caption.startswith("📐 Эскиз «Письменный стол», версия 1") and "Получилось: 120 × 60 × 75 см" in caption
     assert w.checker_calls == 0 and len(w.runs) == 1  # a sketch is the model alone: no checker yet
     project = w.project()
     assert project.status == "sketch" and project.versions[0].stage == "sketch" and project.job is None
@@ -353,6 +355,20 @@ async def test_a_checker_that_does_not_confirm_everything_is_said_plainly(world:
     assert caption.startswith("⚠️ «Письменный стол»: документы готовы, но проверка подтвердила не всё")
     assert "⚠️ Подтверждено 3 из 6" in caption and "• Габариты 1200" in caption  # the kernel's two stand
     assert w.checker_calls == engineer.MAX_REVIEWS + 1  # every refusal went back to the engineer first
+
+
+async def test_a_final_whose_passport_failed_says_so_and_keeps_the_cut_list(world: World) -> None:
+    """The owner's workbench, 2026-12-07: «готов», all points checked, and no passport nor cut list on the card."""
+    w = world
+    w.no_passport = True
+    plan = await to_plan(w)
+    await w.press(plan, "✅ Делаем")
+    caption, sketch = w.photo()
+    await w.press(sketch, "✅ Делаем", caption=caption)
+    caption, done = w.photo()
+    assert caption.startswith("✅ «Письменный стол» готов") and maker_desk.NO_PASSPORT in caption
+    assert "📄 Паспорт" not in titles(done) and "📋 Распил" in titles(done) and "📐 Чертежи" in titles(done)
+    assert "120 × 60 × 75 см" in w.project().versions[-1].note  # the versions list tells them apart by size
 
 
 async def test_the_library_opens_an_engineer_project_where_it_stands(world: World) -> None:
