@@ -292,6 +292,9 @@ def test_any_shape_is_measured_and_pictured_with_its_own_colour(runs: dict[str, 
         assert (root / look).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
     folder = root / result.folder
     assert (folder / "model.step").stat().st_size > 0 and not (folder / "parts").exists()
+    # The files a phone opens: glTF for Android and a browser, USDZ (a zip) for AR on an iPhone.
+    assert not (folder / "export_error.txt").exists(), (folder / "export_error.txt").read_text()
+    assert (folder / "model.glb").read_bytes()[:4] == b"glTF" and (folder / "model.usdz").read_bytes()[:2] == b"PK"
 
 
 def test_parts_that_run_through_each_other_are_found_by_the_kernel_whatever_they_are(

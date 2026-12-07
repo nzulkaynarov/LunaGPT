@@ -85,6 +85,8 @@ class World:
                     ("passport.pdf", b"%PDF-1.4"),
                     ("show.png", b"\x89PNG"),
                     ("show_open.png", b"\x89PNG"),
+                    ("model.usdz", b"PK"),
+                    ("model.glb", b"glTF"),
                 ):
                     (folder / name).write_bytes(data)
                 (folder / "drawing.json").write_text(json.dumps(DRAWING), encoding="utf-8")
@@ -174,10 +176,23 @@ async def test_a_wardrobe_from_sizes_to_its_passport(world: World) -> None:
     assert done.message.edit_caption.call_args.kwargs["caption"].endswith("✅ Делаем")  # the buttons go
     document = w.bot.send_document.call_args
     assert document.kwargs["caption"].startswith("📄 Паспорт «Шкаф с дверями»")
-    assert titles(document.kwargs["reply_markup"]) == ["📋 Таблица для распила", "🧬 Похожую", "← Проекты"]
+    assert titles(document.kwargs["reply_markup"]) == ["📋 Распил", "📱 3D-модель", "🧬 Похожую", "← Проекты"]
     assert w.project().status == "done" and w.project().versions[0].approved
+    after_passport = document.kwargs["reply_markup"]
 
-    await w.press(document.kwargs["reply_markup"], "📋 Таблица для распила")
+    # The 3D model, in the form a phone opens; the question about the form goes once it is answered.
+    await w.press(after_passport, "📱 3D-модель")
+    text, choose = last_sent(w.bot)
+    assert text == "📱 В каком виде прислать 3D-модель «Шкаф с дверями»?"
+    assert titles(choose) == ["iPhone и iPad (.usdz)", "Android и браузер (.glb)", "Для инженера (.step)"]
+    picked = await w.press(choose, "iPhone и iPad (.usdz)")
+    picked.message.delete.assert_awaited()
+    sent = w.bot.send_document.call_args
+    assert sent.args[1].filename == "P001-shkaf-s-dveryami_v01.usdz" and "AR" in sent.kwargs["caption"]
+    await w.press(choose, "Для инженера (.step)")  # this version has no .step: said plainly, not a dead button
+    assert last_sent(w.bot)[0].startswith("У этой версии «Шкаф с дверями» нет такого 3D-файла")
+
+    await w.press(after_passport, "📋 Распил")
     table = w.bot.send_document.call_args.args[1]
     text = table.data.decode("utf-8")
     assert table.filename == "P001-shkaf-s-dveryami_v01_raskroy.csv"
@@ -189,7 +204,7 @@ async def test_a_wardrobe_from_sizes_to_its_passport(world: World) -> None:
     assert "• Шкаф с дверями — ✅ готов · 800 × 2100 × 416 мм" in lines
     await w.press(library, "Шкаф с дверями")
     caption, markup = w.photo()
-    assert titles(markup) == ["📄 Паспорт", "✏️ Изменить", "🧬 Похожую", "📥 В архив", "← Проекты"]
+    assert titles(markup) == ["📄 Паспорт", "📱 3D-модель", "✏️ Изменить", "🧬 Похожую", "📥 В архив", "← Проекты"]
 
 
 async def test_changing_one_thing_asks_only_about_it_and_builds_a_new_version(world: World) -> None:

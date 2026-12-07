@@ -91,7 +91,7 @@ class World:
         self.runs.append(script)
         folder = jobs.work_dir(root, f"run{len(self.runs)}")
         folder.mkdir(parents=True, exist_ok=True)
-        for name in ("show.png", "look_1.png", "passport.pdf", "drawings.pdf"):
+        for name in ("show.png", "look_1.png", "passport.pdf", "drawings.pdf", "model.glb", "model.usdz", "model.step"):
             (folder / name).write_bytes(b"file")
         (folder / "cut.csv").write_text("деталь;размер", encoding="utf-8")
         part = Shown(name="Столешница", size_mm=[1200, 600, 18], at_mm=[0, 0, 732])
@@ -163,7 +163,15 @@ async def test_from_words_to_the_final_with_the_checker_report_and_files(world: 
     caption, done = w.photo()
     assert caption.startswith("✅ «Письменный стол» готов") and "все 6 пунктов ✅" in caption
     assert "Нельзя: сидеть на столе" in caption
-    assert titles(done)[:4] == ["📄 Паспорт", "📐 Чертежи", "📋 Распил", "✏️ Изменить"]
+    assert titles(done) == [
+        "📄 Паспорт",
+        "📐 Чертежи",
+        "📋 Распил",
+        "📱 3D-модель",
+        "✏️ Изменить",
+        "📥 В архив",
+        "← Проекты",
+    ]
     assert w.checker_calls == 1 and len(w.runs) == 3  # the final's run, then once more with the passport words
     project = w.project()
     assert project.status == "done" and project.versions[-1].stage == "final" and project.versions[-1].approved
@@ -171,6 +179,17 @@ async def test_from_words_to_the_final_with_the_checker_report_and_files(world: 
     for button, name in (("📄 Паспорт", ".pdf"), ("📐 Чертежи", "_chertezhi.pdf"), ("📋 Распил", "_raskroy.csv")):
         await w.press(done, button, caption=caption)
         assert w.bot.send_document.call_args.args[1].filename.endswith(name)
+    await w.press(done, "📱 3D-модель", caption=caption)
+    choose = w.bot.send_message.call_args.kwargs["reply_markup"]
+    for button, name in (
+        ("iPhone и iPad (.usdz)", ".usdz"),
+        ("Android и браузер (.glb)", ".glb"),
+        ("Для инженера (.step)", ".step"),
+    ):
+        await w.press(choose, button)
+        assert (
+            w.bot.send_document.call_args.args[1].filename == f"{project.id}_v{project.versions[-1].number:02d}{name}"
+        )
 
 
 async def test_the_plan_goes_with_the_sizes_and_points_to_the_engineer() -> None:

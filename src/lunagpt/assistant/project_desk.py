@@ -30,6 +30,7 @@ from aiogram.types import (
 from aiogram.utils.chat_action import ChatActionSender
 
 from lunagpt.assistant import maker_desk, piece_desk, project_llm
+from lunagpt.assistant.model_files import AR_HINT, GLB_HINT, STEP_HINT
 from lunagpt.assistant.project_llm import CallFn, Consulted, ModelsDown
 from lunagpt.assistant.telegram import Previews, edit_screen, remove_menu, send_long, send_prompt
 from lunagpt.cad import flow, jobs, naming, store
@@ -105,11 +106,6 @@ FAILED = (
     "⚠️ С проектом «{title}» не получилось: {why}.\n\n"
     "Можно попробовать снова или изменить задание, например упростить: меньше секций, без дверей."
 )
-AR_HINT = (
-    "📱 Чтобы примерить на месте: сохрани файл в «Файлы», открой его там и нажми «AR» — вещь встанет в комнате "
-    "в настоящем размере."
-)
-GLB_HINT = "Файл .glb открывается на Android и в любом 3D-просмотрщике в браузере."
 SHOP_HINT = (
     "📦 Для цеха: список деталей (таблица), контур каждой детали (DXF) и общая модель (STEP). "
     "Обычно цеху хватает списка деталей из альбома."
@@ -1008,7 +1004,9 @@ class ProjectDesk:
         arg = args[2] if len(args) > 2 else ""
         if code == "f3":
             await remove_menu(callback)
-            suffix, hint = {"u": (".usdz", AR_HINT), "g": (".glb", GLB_HINT), "s": (".step", "")}.get(arg, (".glb", ""))
+            suffix, hint = {"u": (".usdz", AR_HINT), "g": (".glb", GLB_HINT), "s": (".step", STEP_HINT)}.get(
+                arg, (".glb", "")
+            )
             await self._document(user_id, self._version_file(project, suffix), hint)
             return
         if code == "shl":

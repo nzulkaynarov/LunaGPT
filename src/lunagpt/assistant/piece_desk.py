@@ -38,7 +38,7 @@ from aiogram.types import (
 )
 from aiogram.utils.chat_action import ChatActionSender
 
-from lunagpt.assistant import project_llm
+from lunagpt.assistant import model_files, project_llm
 from lunagpt.assistant.project_llm import CallFn
 from lunagpt.assistant.telegram import edit_screen, remove_menu, send_long, send_prompt
 from lunagpt.cad import carcass, jobs, kinds, naming, photo, runner, store, wall
@@ -108,7 +108,15 @@ CallerFn = Callable[[list[float]], CallFn]  # a gateway call that adds what it c
 # Hand a request to the engineer's way: (person, words, photo, its type, what the reading saw).
 EngineerFn = Callable[[AssistantMember, str, bytes | None, str, str], Awaitable[None]]
 MayAskFn = Callable[[AssistantMember], Awaitable[bool]]
-VERSION_FILES = ("passport.pdf", "cut.csv", "show.png", "show_open.png", "drawings.pdf", "drawing.json", "model.step")
+VERSION_FILES = (
+    "passport.pdf",
+    "cut.csv",
+    "show.png",
+    "show_open.png",
+    "drawings.pdf",
+    "drawing.json",
+    *model_files.NAMES,
+)
 IMAGE_SUFFIXES = {"image/png": "png", "image/webp": "webp"}
 
 
@@ -324,6 +332,12 @@ class PieceDesk:
             await self._cut_list(user_id, project)
         elif code == "pdf":
             await self._passport(user_id, project)
+        elif code == "3d":
+            rows = [[_button(f.button, "f3", project.number, f.code)] for f in model_files.FORMATS]
+            await send_long(self._bot, user_id, model_files.CHOOSE.format(title=project.title), _keyboard(rows))
+        elif code == "f3":
+            await remove_menu(callback)
+            await self._model(user_id, project, args[2] if len(args) > 2 else "")
         elif code == "sim":
             await self._drop_buttons(callback)
             await self._copy(member, project, draft)
@@ -797,7 +811,7 @@ class PieceDesk:
             return
         markup = _keyboard(
             [
-                [_button("📋 Таблица для распила", "cut", project.number)],
+                [_button("📋 Распил", "cut", project.number), _button(model_files.BUTTON, "3d", project.number)],
                 [_button("🧬 Похожую", "sim", project.number), _list()],
             ]
         )
@@ -805,6 +819,20 @@ class PieceDesk:
         await self._bot.send_document(
             chat_id, FSInputFile(path, filename=name), caption=PASSPORT.format(title=project.title), reply_markup=markup
         )
+
+    async def _model(self, chat_id: int, project: Project, code: str) -> None:
+        """The piece as a 3D file in the form asked for: AR on an iPhone, a browser, an engineer's program."""
+        chosen = model_files.format_of(code)
+        version = self._latest(project)
+        if chosen is None or version is None:
+            await self.open(chat_id, project, None, STALE)
+            return
+        path = self._file(project, version, chosen.name)
+        if path is None:
+            await send_long(self._bot, chat_id, model_files.MISSING.format(title=project.title))
+            return
+        name = naming.version_file(project.id, version, chosen.suffix)
+        await self._bot.send_document(chat_id, FSInputFile(path, filename=name), caption=chosen.hint)
 
     async def _cut_list(self, chat_id: int, project: Project) -> None:
         version = self._latest(project)
@@ -858,14 +886,14 @@ class PieceDesk:
         if message is not None:
             await self._forget(chat_id, message.message_id)
         rows = [
-            [_button("📄 Паспорт", "pdf", project.number), _button("✏️ Изменить", "ch", project.number)],
+            [_button("📄 Паспорт", "pdf", project.number), _button(model_files.BUTTON, "3d", project.number)],
+            [_button("✏️ Изменить", "ch", project.number), _button("🧬 Похожую", "sim", project.number)],
             [
-                _button("🧬 Похожую", "sim", project.number),
                 _button("↩️ Вернуть", "arc", project.number, 0)
                 if project.archived
                 else _button("📥 В архив", "arc", project.number, 1),
+                _list(),
             ],
-            [_list()],
         ]
         facts = [project.summary] if project.summary else []
         text = caption(project, facts, project.brief.warnings, note)
