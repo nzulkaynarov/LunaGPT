@@ -6,7 +6,7 @@ from typing import Any
 from PIL import Image
 from pypdf import PdfReader
 
-from lunagpt.cad import passport
+from lunagpt.cad import buying, passport
 
 SQUARE = [[[0, 0], [1200, 0], [1200, 2000], [0, 2000], [0, 0]]]
 
@@ -79,7 +79,7 @@ def test_materials_are_listed_once_per_colour_with_what_is_made_of_them() -> Non
         ("ЛДСП 16 мм", ["боковина", "полка"]), ("ЛДСП 16 мм", ["дверь"]), ("ХДФ 4 мм", ["задняя стенка"]),
     ]  # fmt: skip
     assert listed[0]["color"] != listed[1]["color"]  # the same board in two colours is two lines
-    assert passport.shopping(DRAWING) == ["Ножка — 4 шт.", "Петля накладная — 4 шт. (число уточнить)"]
+    assert buying.bought(DRAWING) == ["Ножка — 4 шт.", "Петля накладная — 4 шт. (число уточнить)"]
     assert passport.letters(DRAWING) == {1: "А", 2: "Б", 3: "В", 4: "Г"}  # what is bought gets no letter
 
 

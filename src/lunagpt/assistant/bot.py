@@ -86,7 +86,7 @@ from lunagpt.assistant.people import FAMILY_HOME, PEOPLE_CANCEL, PEOPLE_PREFIXES
 from lunagpt.assistant.phrases import PHRASE_CANCEL, PHRASE_PREFIXES, PhraseDesk
 from lunagpt.assistant.pi_client import PiClient
 from lunagpt.assistant.project_desk import BTN_PROJECTS, PROJECT_PREFIXES, PROJECT_ROLES, ProjectDesk
-from lunagpt.assistant.reminder_desk import CITY_CANCEL, NEW_CANCEL, REMIND, REMINDER_PREFIXES, ReminderDesk
+from lunagpt.assistant.reminder_desk import CITY_CANCEL, NEW_CANCEL, REMINDER_PREFIXES, ReminderDesk
 from lunagpt.assistant.reminders import is_reminder_request
 from lunagpt.assistant.school_desk import SCHOOL_PREFIXES, SchoolDesk, is_school_text, photo_kind
 from lunagpt.assistant.speech import (
@@ -263,7 +263,6 @@ class LunaBot:
             count=self._count,
             may_ask=self._may_ask,
             add_to_list=self.lists.add_from_chat,
-            ask_reminder=lambda user_id: self.reminders.ask_new(user_id, REMIND),
             search_chat=self._search_chat,
             place_of=lambda member: member.brief_city or "",
         )

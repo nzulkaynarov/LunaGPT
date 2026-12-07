@@ -23,7 +23,8 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen.canvas import Canvas
 
 from lunagpt.cad import eskd
-from lunagpt.cad.sheets import LOGO_DEFAULT, LOGO_FILE, _fonts
+from lunagpt.cad.buying import bought
+from lunagpt.cad.fonts import LOGO_DEFAULT, LOGO_FILE, _fonts
 
 PAGE_W, PAGE_H = 297.0, 210.0
 EDGE = 8.0  # the thin frame's distance from the paper's edge
@@ -209,18 +210,6 @@ def materials(drawing: dict[str, Any]) -> list[dict[str, Any]]:
             found.append(entry)
         entry["parts"].append(line["name"].lower())
     return found
-
-
-def shopping(drawing: dict[str, Any]) -> list[str]:
-    """What is bought ready, each with how many; a count that is only an estimate says so."""
-    lines = []
-    for line in drawing["specification"]:
-        if line.get("bought"):
-            lines.append(f"{line['name']} — {line['quantity']} шт.")
-    for item in drawing.get("items", []):
-        note = f" ({item['note']})" if item.get("note") else ""
-        lines.append(f"{item['name']} — {eskd.number(float(item['quantity']))} шт.{note}")
-    return lines
 
 
 def _heading(c: Canvas, text: str, x: float, y: float, width: float) -> float:
@@ -437,7 +426,7 @@ def sizes(c: Canvas, drawing: dict[str, Any], info: Info, sheet: int, of: int) -
     third = (right - left - 16.0) / 3
     made = [line for line in drawing["specification"] if line["position"] in names]
     listed = [f"{line['name']} — {line['quantity']} шт." for line in made[:MAX_LISTED]]
-    buy = [wrapped for line in shopping(drawing) for wrapped in _wrap(line, H_BODY, third - 3.0)]
+    buy = [wrapped for line in bought(drawing) for wrapped in _wrap(line, H_BODY, third - 3.0)]
     warn = sum(len(_wrap(note, H_BODY, third - 5.0)) + 0.3 for note in info.notes)
     # The lists take what they need, warnings included; the views get the rest.
     lower = floor + 9.0 + LINE_STEP * max(len(listed) + (len(made) > MAX_LISTED), len(buy), warn)
@@ -454,7 +443,7 @@ def sizes(c: Canvas, drawing: dict[str, Any], info: Info, sheet: int, of: int) -
         _text(c, "Остальные — на листе «Детали».", left, y, H_BODY, SOFT)
     x = left + third + 8.0
     y = _heading(c, "Что купить", x, lower - 5.0, third)
-    _lines(c, shopping(drawing), x, y, third, floor, hang=3.0)
+    _lines(c, bought(drawing), x, y, third, floor, hang=3.0)
     if info.notes:
         x = left + 2 * (third + 8.0)
         y = _heading(c, "Обратите внимание", x, lower - 5.0, third)
@@ -532,7 +521,7 @@ def parts(
         c.line(left, y, x, y)
     if last and y - 16.0 > floor + LINE_STEP:
         y = _heading(c, "Что купить", left, y - 12.0, x - left)
-        _lines(c, shopping(drawing), left, y, x - left, floor)
+        _lines(c, bought(drawing), left, y, x - left, floor)
     note = "Размеры в миллиметрах, готовые, без припуска. Покажите этот лист тому, кто пилит."
     _text(c, note, left, floor - 4.6, H_NOTE, SOFT)
     _strip(c, info, sheet, of, "")
@@ -579,7 +568,7 @@ def assembly(c: Canvas, drawing: dict[str, Any], info: Info, sheet: int, of: int
         y -= 1.0
     x = left + wide + 10.0
     y = _heading(c, "Что купить", x, top - 2.0, right - x)
-    y = _lines(c, shopping(drawing) or ["Только детали из таблицы распила."], x, y, right - x, floor, hang=3.0)
+    y = _lines(c, bought(drawing) or ["Только детали из таблицы распила."], x, y, right - x, floor, hang=3.0)
     if info.notes:
         y = _heading(c, "Внимание", x, y - 4.0, right - x)
         _warnings(c, info.notes, x, y, right - x, floor)

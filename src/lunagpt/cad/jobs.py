@@ -1,4 +1,4 @@
-"""Build jobs and their results, and the file queue between Luna and the CAD worker.
+"""Jobs for the CAD worker and their results, and the file queue between Luna and the CAD worker.
 
 The worker container has no network, so the two sides meet in one folder of the projects volume:
 
@@ -30,70 +30,6 @@ class Requirements(BaseModel):
     height_mm: float | None = None
     depth_mm: float | None = None
     tolerance_mm: float = 1.0
-
-
-class BuildJob(BaseModel):
-    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
-    project: str  # the project's folder name
-    version: int
-    script: str  # the model, written against the helpers in in_freecad.py
-    requirements: Requirements = Field(default_factory=Requirements)
-    decor: str = "white"
-    # "sketch": the A4 sketch with the views drawn as lines, seconds; "final": the album with realistic
-    # pictures and the 3D files, minutes. The expensive one runs after the person agreed to the sketch.
-    quality: Literal["sketch", "final"] = "sketch"
-    title: str = ""  # the project's name as the person sees it, for the printed pages
-    copies: int = 1  # identical pieces to make: the cut list and the shopping list count every one
-    author: str = ""  # whose project it is, as Luna calls the person; printed on every page
-    summary: str = ""  # one or two plain sentences about the piece
-    assembly: list[str] = Field(default_factory=list)  # the assembly steps, for the album
-    created: float = Field(default_factory=time.time)
-
-
-class Check(BaseModel):
-    name: str
-    ok: bool
-    level: Literal["error", "warn"] = "error"
-    detail: str = ""
-
-
-class Part(BaseModel):
-    code: str
-    title: str
-    material: str
-    kind: str  # panel, shelf (removable), back, door
-    length_mm: float
-    width_mm: float
-    thickness_mm: float
-    edges_long: int = 0  # how many of the two long edges get edge banding
-    edges_short: int = 0
-    quantity: int = 1
-
-
-class Contact(BaseModel):
-    """Two parts that touch, and for how long: a joint to fasten."""
-
-    a: str
-    b: str
-    length_mm: float
-
-
-class BuildResult(BaseModel):
-    job: str
-    project: str
-    version: int
-    ok: bool  # built and every error-level check passed
-    error: str = ""  # why nothing was built: the script failed, a timeout
-    measured: dict[str, float] = Field(default_factory=dict)  # width_mm, height_mm, depth_mm
-    checks: list[Check] = Field(default_factory=list)
-    parts: list[Part] = Field(default_factory=list)
-    contacts: list[Contact] = Field(default_factory=list)
-    files: dict[str, str] = Field(default_factory=dict)  # role -> path inside the version folder
-    renderer: str = ""
-    seconds: float = 0.0
-
-    def failed_checks(self) -> list[Check]:
-        return [c for c in self.checks if not c.ok and c.level == "error"]
 
 
 WORK = ".work"  # scratch folders of run jobs: a model being worked on, before it is anyone's version
@@ -203,22 +139,22 @@ def _write_atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def submit(root: Path, job: "BuildJob | RunJob | ProbeJob") -> None:
+def submit(root: Path, job: "RunJob | ProbeJob") -> None:
     prepare(root)
     _write_atomic(_dir(root, "pending") / f"{job.id}.json", job.model_dump_json())
 
 
-def _parse(text: str) -> "BuildJob | RunJob | ProbeJob":
-    """A job file says what kind it is; one that does not is a build, as before the other kinds existed."""
+def _parse(text: str) -> "RunJob | ProbeJob":
+    """A job file says what kind it is; one of a kind no longer made is not a job (ValueError)."""
     kind = json.loads(text).get("kind")
     if kind == "run":
         return RunJob.model_validate_json(text)
     if kind == "probe":
         return ProbeJob.model_validate_json(text)
-    return BuildJob.model_validate_json(text)
+    raise ValueError(f"not a job kind the worker makes: {kind!r}")
 
 
-def claim(root: Path) -> "BuildJob | RunJob | ProbeJob | None":
+def claim(root: Path) -> "RunJob | ProbeJob | None":
     """Take the oldest pending job, or None. Safe against a second worker: the rename decides."""
     pending = sorted(_dir(root, "pending").glob("*.json"), key=lambda p: (p.stat().st_mtime, p.name))
     for path in pending:
@@ -234,20 +170,9 @@ def claim(root: Path) -> "BuildJob | RunJob | ProbeJob | None":
     return None
 
 
-def finish(root: Path, result: "BuildResult | RunResult | ProbeResult") -> None:
+def finish(root: Path, result: "RunResult | ProbeResult") -> None:
     _write_atomic(_dir(root, "done") / f"{result.job}.json", result.model_dump_json())
     (_dir(root, "running") / f"{result.job}.json").unlink(missing_ok=True)
-
-
-def take_result(root: Path, job_id: str) -> BuildResult | None:
-    """The result of a job once it is there; reading it removes it from the queue."""
-    path = _dir(root, "done") / f"{job_id}.json"
-    try:
-        result = BuildResult.model_validate_json(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    path.unlink(missing_ok=True)
-    return result
 
 
 def take_probe(root: Path, job_id: str) -> ProbeResult | None:
@@ -282,10 +207,11 @@ def position(root: Path, job_id: str) -> int | None:
     return names.index(job_id) + len(list(_dir(root, "running").glob("*.json")))
 
 
-def recover(root: Path) -> list[BuildResult]:
-    """After a worker restart: a job found running was cut off mid-way, so it is reported as failed."""
+def recover(root: Path) -> int:
+    """After a worker restart: a job found running was cut off mid-way, so it is reported as failed.
+    Returns how many were."""
     prepare(root)
-    lost = []
+    lost = 0
     for path in _dir(root, "running").glob("*.json"):
         try:
             job = _parse(path.read_text(encoding="utf-8"))
@@ -294,15 +220,9 @@ def recover(root: Path) -> list[BuildResult]:
             continue
         if isinstance(job, RunJob):
             finish(root, RunResult(job=job.id, ok=False, error="worker restarted during the run"))
-            continue
-        if isinstance(job, ProbeJob):
+        else:
             finish(root, ProbeResult(job=job.id, ok=False, error="worker restarted during the measurement"))
-            continue
-        result = BuildResult(
-            job=job.id, project=job.project, version=job.version, ok=False, error="worker restarted during the build"
-        )
-        finish(root, result)
-        lost.append(result)
+        lost += 1
     return lost
 
 
