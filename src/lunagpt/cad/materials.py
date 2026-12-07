@@ -44,4 +44,3 @@ DECORS: dict[str, Decor] = {
         Decor("wenge", "Венге", (0.07, 0.045, 0.03), 0.5),
     )
 }
-DEFAULT_DECOR = "white"

@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libfontconfig1 libfreetype6 libdbus-1-3 fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 RUN python3 -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir "pydantic>=2.8,<3" "ezdxf>=1.4,<1.5" "reportlab>=4.2,<5"
+    && /opt/venv/bin/pip install --no-cache-dir "pydantic>=2.8,<3" "reportlab>=4.2,<5"
 COPY src/lunagpt/cad /app/src/lunagpt/cad
 ENV PYTHONPATH=/app/src PYTHONUNBUFFERED=1 PATH="/opt/venv/bin:$PATH" HOME=/tmp/home
 USER 1000:1000

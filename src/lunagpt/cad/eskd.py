@@ -26,7 +26,8 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen.canvas import Canvas
 
-from lunagpt.cad.sheets import BOLD, FONT, LOGO_DEFAULT, LOGO_FILE, _fonts
+from lunagpt.cad.buying import number as number
+from lunagpt.cad.fonts import BOLD, FONT, LOGO_DEFAULT, LOGO_FILE, _fonts
 
 # ГОСТ 2.301-68, п. 4: A4 is 210 x 297. ГОСТ 2.104-2006, п. 5.3: on A4 the title block runs along the
 # short side, so an A4 drawing is always upright.
@@ -76,12 +77,6 @@ class Info:
     code: str = "ПР"  # our own number of the piece; documents are numbered from it
     author: str = ""
     date: str = ""  # ДД.ММ.ГГ
-
-
-def number(value: float) -> str:
-    """A size as a drawing writes it: millimetres, no unit (ГОСТ 2.307-2011, п. 4.7), a comma for tenths."""
-    rounded = round(value, 1)
-    return str(int(rounded)) if abs(rounded - round(rounded)) < 0.05 else f"{rounded:.1f}".replace(".", ",")
 
 
 def scale_text(k: float) -> str:

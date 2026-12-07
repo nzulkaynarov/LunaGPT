@@ -174,18 +174,16 @@ async def test_a_wardrobe_from_sizes_to_its_passport(world: World) -> None:
     assert (store.version_path(w.root, project.id, 1) / "P001-shkaf-s-dveryami_v01_passport.pdf").is_file()
 
     done = await w.press(markup, "✅ Делаем", caption=caption)
-    assert done.message.edit_caption.call_args.kwargs["caption"].endswith("✅ Делаем")  # the buttons go
+    card = done.message.edit_caption.call_args.kwargs  # the picture becomes the piece's card
+    assert card["caption"].startswith(piece_desk.AGREED) and "✅ готов · версия 1" in card["caption"]
+    assert titles(card["reply_markup"]) == [
+        "📄 Паспорт", "📐 Чертежи", "📋 Распил", "📱 3D-модель", "✏️ Изменить", "⋯ Ещё", "← Проекты",
+    ]  # fmt: skip
     document = w.bot.send_document.call_args
     assert document.kwargs["caption"].startswith("📄 Паспорт «Шкаф с дверями»")
-    assert titles(document.kwargs["reply_markup"]) == [
-        "📋 Распил",
-        "📐 Чертежи",
-        "📱 3D-модель",
-        "🧬 Похожую",
-        "← Проекты",
-    ]
+    assert document.args[1].filename == "P001-shkaf-s-dveryami_v01.pdf"
     assert w.project().status == "done" and w.project().versions[0].approved
-    after_passport = document.kwargs["reply_markup"]
+    after_passport = card["reply_markup"]
 
     # The 3D model, in the form a phone opens; the question about the form goes once it is answered.
     await w.press(after_passport, "📱 3D-модель")
@@ -217,8 +215,9 @@ async def test_a_wardrobe_from_sizes_to_its_passport(world: World) -> None:
     await w.press(library, "Шкаф с дверями")
     caption, markup = w.photo()
     assert titles(markup) == [
-        "📄 Паспорт", "📐 Чертежи", "📱 3D-модель", "✏️ Изменить", "🧬 Похожую", "📥 В архив", "← Проекты",
+        "📄 Паспорт", "📐 Чертежи", "📋 Распил", "📱 3D-модель", "✏️ Изменить", "⋯ Ещё", "← Проекты",
     ]  # fmt: skip
+    assert pressed(markup, "✏️ Изменить")[0] == "pz:ch:1"
 
 
 async def test_a_draft_can_be_deleted_and_a_piece_left_at_its_picture_can_still_be_agreed_to(world: World) -> None:
@@ -272,11 +271,11 @@ async def test_changing_one_thing_asks_only_about_it_and_builds_a_new_version(wo
 async def test_a_similar_piece_starts_from_the_answers_given(world: World) -> None:
     w = world
     await walk(w, "🗄 Комод", "900", "850", "450", "2", "3", "Белый", "Серо-голубой")
-    document_markup = None
     caption, markup = w.photo()
-    await w.press(markup, "✅ Делаем", caption=caption)
-    document_markup = w.bot.send_document.call_args.kwargs["reply_markup"]
-    await w.press(document_markup, "🧬 Похожую")
+    done = await w.press(markup, "✅ Делаем", caption=caption)
+    card = done.message.edit_caption.call_args.kwargs["reply_markup"]
+    more = await w.press(card, "⋯ Ещё", caption=caption)
+    await w.press(more.message.edit_reply_markup.call_args.kwargs["reply_markup"], "🧬 Похожую")
     text, markup = last_sent(w.bot)
     assert text == "🧬 «Комод — вариант» — новый проект на основе «Комод». Что поменяем?"
     await w.press(markup, "Ничего — собрать")

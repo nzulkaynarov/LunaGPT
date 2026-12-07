@@ -19,11 +19,14 @@ from lunagpt.cad.jobs import Requirements
 PROJECT_FILE = "project.json"
 SCRIPT_FILE = "model.py"
 SEED_FILE = "seed.py"  # in a project made from another: the model it starts from
+LEGACY_RESULT = "result.json"
+DRAFT_FILE = "draft.json"  # in a version of a piece built from sizes: the answers it was built from
+PLAN_FILE = "plan.json"  # in a version the engineer built: the plan it was built from
 
 
 Status = Literal["talk", "brief", "sketch", "done", "built"]
 STATUS_ORDER: tuple[Status, ...] = ("talk", "brief", "sketch", "done", "built")
-MAX_CHAT_TURNS = 60  # what the consultant sees of an old conversation; the answers themselves are in the brief
+MAX_CHAT_TURNS = 60  # what the planner sees of an old conversation; what was agreed is in the plan
 
 
 class Version(BaseModel):
@@ -133,8 +136,10 @@ def version_path(root: Path, project_id: str, version: int) -> Path:
     return root / project_id / naming.version_dir(version)
 
 
-def save(root: Path, project: Project) -> None:
-    project.updated = time.time()
+def save(root: Path, project: Project, touch: bool = True) -> None:
+    """Write the project; `touch=False` keeps when it was last changed, for a change the person did not make."""
+    if touch:
+        project.updated = time.time()
     folder = project_dir(root, project.id)
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / f".{PROJECT_FILE}.{os.getpid()}.tmp"
@@ -197,6 +202,36 @@ def script_of(root: Path, project_id: str, version: int) -> str | None:
         return None
 
 
+def legacy(root: Path, project_id: str, version: int) -> bool:
+    """Whether a version was built by the first way of «🏗 Проекты», whose model scripts today's engineer
+    cannot run: only that way left a result.json in a version's folder."""
+    return (version_path(root, project_id, version) / LEGACY_RESULT).is_file()
+
+
+def restore(root: Path, project: Project, number: int) -> Version | None:
+    """An earlier version made the newest again, as a copy with its own number: nothing built since is
+    lost, and the files carry the new number like any other version's."""
+    source = project.version(number)
+    if source is None or not source.ok:
+        return None
+    version = Version(
+        number=project.next_version(), note=f"как версия {number}", ok=True, stage=source.stage,
+        approved=source.approved, base=number,
+    )  # fmt: skip
+    folder = version_path(root, project.id, version.number)
+    folder.mkdir(parents=True, exist_ok=False)
+    old, new = naming.version_file(project.id, number, ""), naming.version_file(project.id, version.number, "")
+    for path in version_path(root, project.id, number).iterdir():
+        target = folder / (new + path.name[len(old) :] if path.name.startswith(old) else path.name)
+        if path.is_dir():
+            shutil.copytree(path, target)
+        else:
+            shutil.copyfile(path, target)
+    project.versions.append(version)
+    save(root, project)
+    return version
+
+
 def removable(project: Project) -> bool:
     """Whether a project is only a draft: nothing was ever built in it and nothing is being built."""
     return not built_versions(project) and project.job is None
@@ -255,29 +290,6 @@ def add_photo(root: Path, project: Project, data: bytes, extension: str = "jpg")
     project.photos.append(name)
     save(root, project)
     return name
-
-
-def fork(root: Path, source: Project, version: int, title: str) -> Project:
-    """A new project that starts from one version of another: the same owner, sizes, material and model,
-    its own history. The source is not touched."""
-    project = create(root, title, source.owner)
-    project.requirements = source.requirements.model_copy()
-    project.decor = source.decor
-    project.brief = source.brief.model_copy(deep=True)
-    project.summary = source.summary
-    project.assembly = list(source.assembly)
-    project.based_on = BasedOn(project=source.id, version=version, title=source.title)
-    project.status = "brief"
-    script = script_of(root, source.id, version)
-    if script is not None:  # the engineer starts from the source's model, not from nothing
-        (project_dir(root, project.id) / SEED_FILE).write_text(script, encoding="utf-8")
-    for photo in source.photos:
-        target = project_dir(root, project.id) / photo
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(project_dir(root, source.id) / photo, target)
-        project.photos.append(photo)
-    save(root, project)
-    return project
 
 
 def seed_of(root: Path, project_id: str) -> str | None:

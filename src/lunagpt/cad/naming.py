@@ -1,7 +1,6 @@
 """Names on disk for CAD projects: one folder per project, one folder per version, readable file names.
 
-    /data/cad-projects/P007-shkaf-prihozhaya/v03/P007-shkaf-prihozhaya_v03.step
-    /data/cad-projects/P007-shkaf-prihozhaya/v03/dxf/P007_v03_D05-bokovina-levaya_LDSP16_x1.dxf
+    /data/cad-projects/P007-shkaf-prihozhaya/v03/P007-shkaf-prihozhaya_v03_passport.pdf
 
 People see the Russian title in Luna; the disk gets a transliterated slug, so a cutting shop's software, a
 USB stick and a zip archive all cope with it.
@@ -47,11 +46,5 @@ def version_dir(version: int) -> str:
 
 
 def version_file(project: str, version: int, suffix: str) -> str:
-    """P007-shkaf_v03.step, P007-shkaf_v03_vid-1.png: `suffix` starts with "." or "_"."""
+    """P007-shkaf_v03.step, P007-shkaf_v03_passport.pdf: `suffix` starts with "." or "_"."""
     return f"{project}_{version_dir(version)}{suffix}"
-
-
-def part_file(project: str, version: int, index: int, code: str, material: str, quantity: int, ext: str) -> str:
-    """P007_v03_D05-bokovina-levaya_LDSP16_x1.dxf: what a cutting shop needs is in the name itself."""
-    number = project.split("-", 1)[0]
-    return f"{number}_{version_dir(version)}_D{index:02d}-{slug(code)}_{material}_x{quantity}.{ext}"

@@ -25,7 +25,6 @@ import httpx
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
-    BufferedInputFile,
     CallbackQuery,
     FSInputFile,
     InlineKeyboardButton,
@@ -36,11 +35,13 @@ from aiogram.utils.chat_action import ChatActionSender
 
 from lunagpt.assistant import engineer, llm, model_files, project_llm
 from lunagpt.assistant.engineer import Contract, Outcome
+from lunagpt.assistant.project_card import Card, fit, sizes_line
 from lunagpt.assistant.project_llm import CallFn
 from lunagpt.assistant.telegram import edit_screen, remove_menu, send_long, send_prompt
 from lunagpt.cad import jobs, naming, runner, store
 from lunagpt.cad.jobs import RunResult
-from lunagpt.cad.store import Job, Project, Question
+from lunagpt.cad.materials import DECORS, SHEETS
+from lunagpt.cad.store import BasedOn, Job, Project, Question
 from lunagpt.models import AssistantMember
 
 logger = logging.getLogger("lunagpt.assistant.maker")
@@ -59,9 +60,10 @@ CAPTION_LIMIT = 1024
 UNMET_CHARS = 240
 SIZE_LIMITS = (20.0, 12000.0)  # mm: a planter's wall to a wall of furniture
 VERSION_FILES = (
-    "passport.pdf", "cut.csv", "show.png", "show_open.png", "drawings.pdf", "look_1.png", "look_2.png", "look_3.png",
-    *model_files.NAMES,
+    "passport.pdf", "cut.csv", "show.png", "show_open.png", "drawings.pdf", "drawing.json", "look_1.png",
+    "look_2.png", "look_3.png", *model_files.NAMES,
 )  # fmt: skip
+CARD_CODES = {"pdf", "dwg", "cut", "3d", "f3"}  # buttons of cards sent before the shared card: it answers them
 CountFn = Callable[[int, str, float], Awaitable[None]]
 CallerFn = Callable[[list[float]], CallFn]
 MayAskFn = Callable[[AssistantMember], Awaitable[bool]]
@@ -76,6 +78,7 @@ SKETCH_HEAD = "📐 Эскиз «{title}», версия {version}"
 TO_FINAL = "Если так, доведу до готового: проверка по пунктам, чертежи, паспорт, распил. Обычно 3–8 минут."
 FINAL_HEAD = "✅ «{title}» готов"
 PARTIAL_HEAD = "⚠️ «{title}»: документы готовы, но проверка подтвердила не всё"
+COPIED = "🧬 «{title}» — новый проект на основе «{source}», оригинал не трону. Вот его план: поправь, что нужно."
 CHANGE_PROMPT = "✏️ Напиши, что поменять, ответом на это сообщение: «шире, 140 см», «без ящиков», «белый»."
 ANSWER_HINT = "Выбери вариант или ответь своими словами."
 MODELS_DOWN = "😿 Модели сейчас недоступны. Попробуй ещё раз чуть позже: всё сказанное сохранено."
@@ -88,12 +91,6 @@ INTERRUPTED = "⚠️ Работа над «{title}» прервалась: Luna
 BUSY = "⏳ «{title}» ещё строится. Пришлю, как будет готово."
 STALE = "Эта кнопка уже не действует. Вот проект сейчас."
 NOT_YOURS = "Этот проект не найден среди твоих."
-PASSPORT = (
-    "📄 Паспорт «{title}»: как выглядит, размеры, детали. Распечатай или покажи мастеру; перед распилом сверь "
-    "размеры на месте."
-)
-DRAWINGS = "📐 Чертежи «{title}» по ЕСКД: сборочный чертёж, спецификация и чертежи деталей. Это для мастера."
-CUT_LIST = "📋 Таблица деталей для распила: открывается в Excel и Google Таблицах."
 
 PLANNER_TOOLS = [
     project_llm._tool(
@@ -207,14 +204,6 @@ def _strings(value: Any) -> list[str]:
     return [str(item).strip() for item in value if str(item).strip()] if isinstance(value, list) else []
 
 
-def sizes_line(plan: dict[str, Any]) -> str:
-    """The sizes in the words a person uses: centimetres, width × depth × height."""
-    width, depth, height = (float(plan[key]) for key in ("width_mm", "depth_mm", "height_mm"))
-    if all(v % 10 == 0 for v in (width, depth, height)):
-        return f"{width / 10:g} × {depth / 10:g} × {height / 10:g} см (ширина × глубина × высота)"
-    return f"{width:g} × {depth:g} × {height:g} мм (ширина × глубина × высота)"
-
-
 def plan_of(args: dict[str, Any]) -> dict[str, Any]:
     """A planner's plan, checked: believable sizes and the rest as plain strings. ValueError otherwise."""
     sizes = [args.get(key) for key in ("width_mm", "depth_mm", "height_mm")]
@@ -289,28 +278,36 @@ def report_of(outcome: Outcome) -> dict[str, Any]:
     }
 
 
-def report_lines(report: dict[str, Any]) -> list[str]:
-    if not report:
-        return []
-    total, met = int(report.get("total") or 0), int(report.get("met") or 0)
-    lines = []
-    if total and met == total:
-        lines.append(f"Проверено по плану: все {total} пунктов ✅")
-    elif total:
-        lines.append(f"⚠️ Подтверждено {met} из {total}. Не подтверждено:")
-        lines += [f"• {miss['point']}" for miss in report.get("missed", [])[:4]]
-    if report.get("unmet"):  # what the engineer itself says it could not do: told, never hidden
-        said = str(report["unmet"])
-        lines.append("Инженер: " + (said if len(said) <= UNMET_CHARS else said[:UNMET_CHARS].rstrip() + "…"))
-    if report.get("fit_for"):
-        lines.append(f"Годится: {report['fit_for']}")
-    if report.get("not_fit_for"):
-        lines.append(f"Нельзя: {report['not_fit_for']}")
-    return lines
-
-
-def fit(text: str, limit: int = CAPTION_LIMIT) -> str:
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+def adopt(root: Path, project: Project) -> None:
+    """A project of the first way of «🏗 Проекты» goes on with the engineer: what was agreed with the
+    consultant becomes the plan, and a finished piece keeps it as what it was built from. Nothing on disk
+    is moved or renamed; only a build that was under way is gone with that way."""
+    if project.piece is not None or project.contract is not None:
+        return
+    asked, brief = project.requirements, project.brief
+    if asked.width_mm and asked.height_mm and asked.depth_mm:
+        decor = DECORS[project.decor].title.lower() if project.decor in DECORS else project.decor
+        material = SHEETS[brief.material].title if brief.material in SHEETS else brief.material
+        what = brief.description or project.summary
+        if brief.copies > 1:
+            what += f" Нужно {brief.copies} одинаковых."
+        project.contract = {
+            "title": project.title, "what": what, "width_mm": float(asked.width_mm),
+            "depth_mm": float(asked.depth_mm), "height_mm": float(asked.height_mm),
+            "materials": f"{material}, {decor}", "making": "распил и кромка в цеху, сборка дома",
+            "purpose": " ".join(part for part in (brief.kind, brief.room) if part), "points": [],
+            "not_included": list(brief.not_included), "warnings": list(brief.warnings),
+        }  # fmt: skip
+        if any(v.stage == "final" for v in store.built_versions(project)):
+            project.made = dict(project.contract)
+        if project.status not in ("done", "built"):
+            project.status = "brief"
+    else:
+        project.contract = {}
+        project.status = "talk"
+    if project.job is not None:
+        project.job, project.failure = None, "работа прервалась"
+    store.save(root, project, touch=False)
 
 
 class MakerDesk:
@@ -324,8 +321,10 @@ class MakerDesk:
         may_ask: MayAskFn | None = None,
         run: RunFn | None = None,
         probe: Callable[[Path, str, str], Awaitable[Any]] | None = None,
+        card: Card | None = None,
     ) -> None:
         self._bot = bot
+        self._card = card or Card(bot, root)
         self._root = root
         self._spawn = spawn
         self._caller = caller
@@ -487,7 +486,7 @@ class MakerDesk:
         project.question = Question(text=str(args["question"]).strip(), options=options, recommended=recommended)
         lead = str(args.get("lead") or "").strip()
         project.say("assistant", "\n".join(part for part in (lead, project.question.text) if part))
-        if project.status not in ("sketch", "done"):
+        if project.status not in ("sketch", "done", "built"):
             project.status = "talk"
         store.save(self._root, project)
         self._waiting[member.telegram_id] = Waiting(project.number, "answer", time.monotonic())
@@ -504,7 +503,7 @@ class MakerDesk:
         text = "\n\n".join(part for part in (lead, question.text, ANSWER_HINT) if part)
         return text, _keyboard([*buttons, *self._ways_out(project)])
 
-    async def _plan(self, member: AssistantMember, project: Project, plan: dict[str, Any]) -> None:
+    async def _plan(self, member: AssistantMember, project: Project, plan: dict[str, Any], note: str = "") -> None:
         project.contract = plan
         project.title = plan["title"]
         project.question = None
@@ -512,7 +511,8 @@ class MakerDesk:
         project.say("assistant", f"План: {plan['what']} {sizes_line(plan)}")
         project.status = "brief"  # a changed plan waits for its own sketch, whatever was built before
         store.save(self._root, project)
-        await send_long(self._bot, member.telegram_id, plan_card(plan), self._plan_buttons(project))
+        text = f"{note}\n\n{plan_card(plan)}" if note else plan_card(plan)
+        await send_long(self._bot, member.telegram_id, text, self._plan_buttons(project))
 
     def _plan_buttons(self, project: Project) -> InlineKeyboardMarkup:
         rows = [[_button("✅ Делаем", "ok", project.number, 0), _button("✏️ Поправить", "ch", project.number)]]
@@ -555,7 +555,9 @@ class MakerDesk:
             return
         if code != "a":
             self.drop(user_id)
-        if code == "a":
+        if code in CARD_CODES:
+            await self._card.handle(callback, member, project, code, ["", "", *args[2:]])
+        elif code == "a":
             await self._answer(callback, member, project, args)
         elif code == "ok":
             version = int(args[2]) if len(args) > 2 and args[2].isdigit() else 0
@@ -570,20 +572,8 @@ class MakerDesk:
         elif code == "r":
             await remove_menu(callback)
             self._retry(member, project)
-        elif code == "pdf":
-            await self._file(user_id, project, "passport.pdf", ".pdf", PASSPORT)
-        elif code == "dwg":
-            await self._file(user_id, project, "drawings.pdf", "_chertezhi.pdf", DRAWINGS)
-        elif code == "cut":
-            await self._file(user_id, project, "cut.csv", "_raskroy.csv", CUT_LIST)
-        elif code == "3d":
-            rows = [[_button(f.button, "f3", project.number, f.code)] for f in model_files.FORMATS]
-            await send_long(self._bot, user_id, model_files.CHOOSE.format(title=project.title), _keyboard(rows))
-        elif code == "f3":
-            await remove_menu(callback)
-            chosen = model_files.format_of(args[2] if len(args) > 2 else "")
-            if chosen is not None:
-                await self._file(user_id, project, chosen.name, chosen.suffix, chosen.hint, model_files.MISSING)
+        elif code == "sim":
+            await self._copy(member, project)
         elif code == "arc":
             wanted = args[2] == "1" if len(args) > 2 else not project.archived
             project.archived = wanted
@@ -630,6 +620,46 @@ class MakerDesk:
             self._begin(member, project, "final", version)
             return
         await self.open(member.telegram_id, project, None, STALE)
+
+    async def _copy(self, member: AssistantMember, source: Project) -> None:
+        """«🧬 Похожую»: a new project with the source's plan, photo and model to start from; the source is
+        not touched. Nothing is built until the plan is agreed to."""
+        plan = dict(source.made or source.contract or {})
+        project = store.create(self._root, f"{source.title} — вариант", member.telegram_id)
+        latest = self._latest(source)
+        if latest is not None and not store.legacy(self._root, source.id, latest):
+            script = store.script_of(self._root, source.id, latest)
+            if script is not None:
+                (store.project_dir(self._root, project.id) / store.SEED_FILE).write_text(script, encoding="utf-8")
+        for name in source.photos[:1]:
+            with contextlib.suppress(OSError):
+                store.add_photo(
+                    self._root, project, (store.project_dir(self._root, source.id) / name).read_bytes(),
+                    name.rsplit(".", 1)[-1],
+                )  # fmt: skip
+        project.based_on = BasedOn(project=source.id, version=latest or 0, title=source.title)
+        if not plan.get("width_mm"):
+            project.contract, project.status = {}, "talk"
+            store.save(self._root, project)
+            await self.open(member.telegram_id, project, None, COPIED.format(title=project.title, source=source.title))
+            return
+        plan["title"] = project.title
+        project.chat = list(source.chat)
+        await self._plan(member, project, plan, COPIED.format(title=project.title, source=source.title))
+
+    @staticmethod
+    def _latest(project: Project) -> int | None:
+        built = store.built_versions(project)
+        return built[-1].number if built else None
+
+    def _start(self, project: Project) -> str:
+        """The model the engineer goes on from: the last one built, or a copied project's; never one of
+        the first way, whose scripts it cannot run."""
+        latest = self._latest(project)
+        if latest is not None:
+            legacy = store.legacy(self._root, project.id, latest)
+            return "" if legacy else store.script_of(self._root, project.id, latest) or ""
+        return store.seed_of(self._root, project.id) or ""
 
     def _retry(self, member: AssistantMember, project: Project) -> None:
         latest = project.latest()
@@ -705,8 +735,7 @@ class MakerDesk:
         plan = project.contract or {}
         picture = self._picture(project)
         contract = contract_of(plan, *(picture or (None, "image/jpeg")))
-        latest = project.latest()
-        start = store.script_of(self._root, project.id, latest.number) if latest is not None else None
+        start = self._start(project)
         costs: list[float] = []
         tools = self._tools(member, project, costs)
         meta = project_llm.metadata(user_id, member.role, project, "maker-sketch")
@@ -715,7 +744,7 @@ class MakerDesk:
             async with ChatActionSender.upload_photo(chat_id=user_id, bot=self._bot):
                 outcome = await engineer.design(
                     tools["call"], contract, tools["run"], meta, max_rounds=engineer.SKETCH_ROUNDS, review=False,
-                    start=start or "",
+                    start=start,
                 )  # fmt: skip
         finally:
             await self._forget(user_id, status.message_id)
@@ -792,8 +821,7 @@ class MakerDesk:
         project.status, project.job, project.failure = "done", None, ""
         store.save(self._root, project)
         head = FINAL_HEAD if outcome.accepted else PARTIAL_HEAD
-        lines = [head.format(title=project.title), project.summary, *report_lines(project.report)]
-        await self._show(user_id, project, number, "\n".join(lines), self._done_buttons(project))
+        await self._card.show(user_id, project, head.format(title=project.title))
 
     def _keep(self, project: Project, script: str, result: RunResult, note: str, stage: str) -> int:
         """A built model becomes a version of the project, with its files copied out of the scratch folder."""
@@ -803,6 +831,8 @@ class MakerDesk:
         for name in VERSION_FILES:
             if (made / name).is_file():
                 shutil.copyfile(made / name, folder / naming.version_file(project.id, version.number, f"_{name}"))
+        plan = json.dumps(project.contract or {}, ensure_ascii=False)
+        (folder / store.PLAN_FILE).write_text(plan, encoding="utf-8")
         version.ok, version.stage = True, "final" if stage == "final" else "sketch"
         return version.number
 
@@ -821,32 +851,6 @@ class MakerDesk:
                 await self._bot.send_photo(chat_id, FSInputFile(picture), caption=fit(text), reply_markup=markup)
                 return
         await send_long(self._bot, chat_id, text, markup)
-
-    def _done_buttons(self, project: Project) -> InlineKeyboardMarkup:
-        archive = self._shelf(project)
-        return _keyboard(
-            [
-                [_button("📄 Паспорт", "pdf", project.number), _button("📐 Чертежи", "dwg", project.number)],
-                [_button("📋 Распил", "cut", project.number), _button(model_files.BUTTON, "3d", project.number)],
-                [_button("✏️ Изменить", "ch", project.number), archive],
-                [_list()],
-            ]
-        )
-
-    async def _file(
-        self, chat_id: int, project: Project, name: str, suffix: str, caption: str, missing: str = ""
-    ) -> None:
-        final = [v for v in store.built_versions(project) if v.stage == "final"]
-        path = self._path(project, final[-1].number, name) if final else None
-        if path is None and final and missing:  # a version made before this file was: say so, plainly
-            await send_long(self._bot, chat_id, missing.format(title=project.title))
-            return
-        if path is None:
-            await self.open(chat_id, project, None, STALE)
-            return
-        filename = naming.version_file(project.id, final[-1].number, suffix)
-        document = BufferedInputFile(path.read_bytes(), filename=filename)
-        await self._bot.send_document(chat_id, document, caption=caption.format(title=project.title))
 
     # ------------------------------------------------------------------ the card
 
@@ -894,8 +898,7 @@ class MakerDesk:
             await self._show(chat_id, project, latest[-1].number, "\n".join(lines), markup)
             return
         if latest:
-            lines = [*head, f"🏗 {project.title}", project.summary, *report_lines(project.report)]
-            await self._show(chat_id, project, latest[-1].number, "\n".join(lines), self._done_buttons(project))
+            await self._card.show(chat_id, project, note, message)
             return
         # Nothing built and nothing asked: the conversation goes on from what was said.
         self._waiting[chat_id] = Waiting(project.number, "answer", time.monotonic())

@@ -15,12 +15,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from ezdxf.filemanagement import readfile
-from pypdf import PdfReader
 
-from lunagpt.cad import carcass, jobs, store, wall
+from lunagpt.cad import carcass, jobs, wall
 from lunagpt.cad.carcass import Carcass
-from lunagpt.cad.jobs import BuildJob, BuildResult, Requirements, RunJob, RunResult
+from lunagpt.cad.jobs import RunJob, RunResult
 from lunagpt.cad.wall import Column, Tier, Wall
 
 RUNTIME = Path(os.environ.get("CAD_RUNTIME_DIR", "/data/luna-cad/runtime"))
@@ -35,123 +33,6 @@ def _ready() -> bool:
 
 
 pytestmark = pytest.mark.skipif(not _ready(), reason="needs Docker, lunagpt-cad:local and the CAD runtime")
-
-CABINET = """
-W, H, D, T, BACK = 600, 900, 400, 16, 4
-panel("bok_lev", "Боковина левая", (T, D - BACK, H), (0, 0, 0), kromka=(1, 0))
-panel("bok_prav", "Боковина правая", (T, D - BACK, H), (W - T, 0, 0), kromka=(1, 0))
-panel("dno", "Дно", (W - 2 * T, D - BACK, T), (T, 0, 0), kromka=(1, 0))
-panel("kryshka", "Крышка", (W - 2 * T, D - BACK, T), (T, 0, H - T), kromka=(1, 0))
-panel("polka", "Полка", (W - 2 * T, D - BACK - 20, T), (T, 20, H / 2), kind="shelf", kromka=(1, 0))
-panel("zadnyaya", "Задняя стенка", (W, BACK, H), (0, D - BACK, 0), material="HDF4", kind="back")
-"""
-ASKED = Requirements(width_mm=600, height_mm=900, depth_mm=400)
-# The same cabinet with one thing wrong each.
-CASES = {
-    "good": (CABINET, ASKED),
-    "too_wide": (CABINET.replace("W, H, D, T, BACK = 600", "W, H, D, T, BACK = 650"), ASKED),
-    "crossing": (CABINET + 'panel("lishnyaya", "Лишняя", (T, 300, 300), (8, 0, 100))\n', ASKED),
-    "thin": (CABINET + 'panel("tonkaya", "Тонкая", (10, 300, 300), (300, 0, 16))\n', ASKED),
-    "broken": (CABINET + "panel('x', 'X', (T, D, H), material='STEEL')\n", ASKED),
-    "empty": ("x = 1\n", ASKED),
-}
-
-
-@pytest.fixture(scope="module")
-def results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[BuildResult, Path]]:
-    """Every case built in one run of the worker's container, as the service itself would."""
-    root = tmp_path_factory.mktemp("cad")
-    root.chmod(0o2775)
-    project = store.create(root, "Тумба", owner=1)
-    versions = {}
-    for case, (script, asked) in CASES.items():
-        version = store.add_version(root, project, script, case)
-        versions[case] = version.number
-        jobs.submit(root, BuildJob(id=case, project=project.id, version=version.number, script=script,
-                                   requirements=asked, decor="oak", title="Тумба", author="Мария"))  # fmt: skip
-    render_gid = str(os.stat("/dev/dri/renderD128").st_gid) if os.path.exists("/dev/dri/renderD128") else "0"
-    gpu = ["--device", "/dev/dri", "--group-add", render_gid] if render_gid != "0" else []
-    done = subprocess.run(
-        ["docker", "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL",
-         "--security-opt", "no-new-privileges", "--memory", "4g", *gpu,
-         "-v", f"{RUNTIME}/freecad:/opt/freecad:ro", "-v", f"{RUNTIME}/blender:/opt/blender:ro",
-         "-v", f"{SOURCE}:/app/src/lunagpt/cad:ro",
-         "-v", f"{root}:/data/cad-projects", IMAGE, "python3", "-c",
-         "from pathlib import Path\n"
-         "from lunagpt.cad import jobs, worker\n"
-         "root = Path('/data/cad-projects')\n"
-         "while (job := jobs.claim(root)) is not None:\n"
-         "    jobs.finish(root, worker.build(root, job))\n"],
-        capture_output=True, text=True, timeout=600, check=False,
-    )  # fmt: skip
-    assert done.returncode == 0, done.stderr[-2000:]
-    out = {}
-    for case, number in versions.items():
-        result = jobs.take_result(root, case)
-        assert result is not None, case
-        out[case] = (result, store.version_path(root, project.id, number))
-    return out
-
-
-def test_a_good_model_passes_every_check_and_leaves_shop_ready_files(
-    results: dict[str, tuple[BuildResult, Path]],
-) -> None:
-    result, folder = results["good"]
-    assert result.ok and not result.error
-    assert result.measured == {"width_mm": 600.0, "depth_mm": 400.0, "height_mm": 900.0}
-    assert {c.name: c.ok for c in result.checks} == {
-        "thickness": True, "requested_size": True, "no_intersections": True, "attached": True, "dxf_outlines": True,
-    }  # fmt: skip
-    assert [p.code for p in result.parts] == ["bok_lev", "bok_prav", "dno", "kryshka", "polka", "zadnyaya"]
-    shelf = next(p for p in result.parts if p.code == "polka")
-    assert (shelf.length_mm, shelf.width_mm, shelf.thickness_mm, shelf.kind) == (568.0, 376.0, 16.0, "shelf")
-    for role in ("fcstd", "step", "spec", "sketch", "sketch_pdf"):
-        assert (folder / result.files[role]).stat().st_size > 0, role
-    assert result.files["sketch"] == "P001-tumba_v01_eskiz.png"  # the first page, for the chat
-    assert not [c for c in result.checks if not c.ok]  # no warnings either: the picture and the preview were made
-    pages = [" ".join((p.extract_text() or "").split()) for p in PdfReader(folder / result.files["sketch_pdf"]).pages]
-    assert len(pages) == 4 and "Лист 4 из 4" in pages[3]
-    assert "Тумба" in pages[0] and "Автор: Мария" in pages[0] and "600 × 900 × 400 мм" in pages[0]
-    assert "ЛДСП 16 мм, дуб светлый" in pages[0]
-    assert len(PdfReader(folder / result.files["sketch_pdf"]).pages[0].images) == 1  # the colour picture
-    outlines = sorted(p.name for p in (folder / "dxf").iterdir())
-    assert outlines[0] == "P001_v01_D01-bok-lev_LDSP16_x1.dxf" and len(outlines) == 6
-    assert len(list(readfile(folder / "dxf" / outlines[0]).modelspace())) == 4  # a rectangle: four lines
-    # the two sides meet the bottom, the top and the back; the shelf lies between the sides
-    pairs = {frozenset((c.a, c.b)) for c in result.contacts}
-    assert frozenset(("bok_lev", "dno")) in pairs and frozenset(("polka", "bok_prav")) in pairs
-    scratch = ("parts", "job.json", "drawing.json", "thumbnail.png")
-    assert not [name for name in scratch if (folder / name).exists()]  # what only the build needed is gone
-
-
-def test_a_model_wider_than_asked_is_reported_with_both_numbers(results: dict[str, tuple[BuildResult, Path]]) -> None:
-    result, folder = results["too_wide"]
-    assert not result.ok and not result.error
-    failed = {c.name: c.detail for c in result.failed_checks()}
-    assert failed == {"requested_size": "width_mm: asked 600, built 650"}
-    assert "sketch" not in result.files and not list(folder.glob("*_eskiz.*"))  # nothing to show yet
-
-
-def test_parts_that_run_through_each_other_are_named(results: dict[str, tuple[BuildResult, Path]]) -> None:
-    result, _ = results["crossing"]
-    failed = {c.name: c.detail for c in result.failed_checks()}
-    assert list(failed) == ["no_intersections"]
-    assert "bok_lev x lishnyaya" in failed["no_intersections"]
-
-
-def test_a_part_thinner_than_its_board_is_named(results: dict[str, tuple[BuildResult, Path]]) -> None:
-    result, _ = results["thin"]
-    failed = {c.name: c.detail for c in result.failed_checks()}
-    assert failed["thickness"] == "tonkaya: 10 mm, LDSP16 is 16 mm"
-
-
-def test_a_script_error_comes_back_with_its_reason_and_line(results: dict[str, tuple[BuildResult, Path]]) -> None:
-    result, _ = results["broken"]
-    assert not result.ok
-    assert "material 'STEEL' is unknown" in result.error and "line 9" in result.error
-    empty, _ = results["empty"]
-    assert "made no parts" in empty.error
-
 
 # ----------------------------------------------------------------- run jobs: any model, no domain
 

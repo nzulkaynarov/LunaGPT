@@ -235,12 +235,12 @@ async def test_a_run_goes_through_the_queue_and_brings_back_the_pictures(tmp_pat
     assert not lost.ok and "did not answer" in lost.error and none == []
 
 
-def test_run_jobs_and_build_jobs_share_one_queue(tmp_path: Path) -> None:
+def test_run_jobs_and_probe_jobs_share_one_queue(tmp_path: Path) -> None:
     jobs.submit(tmp_path, jobs.RunJob(id="r1", script="show(x)"))
-    jobs.submit(tmp_path, jobs.BuildJob(id="b1", project="P001-x", version=1, script="panel()"))
+    jobs.submit(tmp_path, jobs.ProbeJob(id="p1", folder=".work/r1", script="print(1)"))
     kinds = {type(jobs.claim(tmp_path)).__name__, type(jobs.claim(tmp_path)).__name__}
-    assert kinds == {"RunJob", "BuildJob"} and jobs.claim(tmp_path) is None
-    assert jobs.recover(tmp_path) and jobs.take_run(tmp_path, "r1") is not None  # a cut-off run is reported too
+    assert kinds == {"RunJob", "ProbeJob"} and jobs.claim(tmp_path) is None
+    assert jobs.recover(tmp_path) == 2 and jobs.take_run(tmp_path, "r1") is not None  # a cut-off run is reported
 
 
 @pytest.mark.parametrize("met,accepted", [(["yes", "yes"], True), (["yes", "unclear"], False), ([], False)])

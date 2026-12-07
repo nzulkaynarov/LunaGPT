@@ -17,6 +17,7 @@ nothing: an answer names its question, «✅ Делаем» its version, «📥 
 
 import base64
 import contextlib
+import json
 import logging
 import shutil
 import time
@@ -29,7 +30,6 @@ import httpx
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
-    BufferedInputFile,
     CallbackQuery,
     FSInputFile,
     InlineKeyboardButton,
@@ -39,6 +39,7 @@ from aiogram.types import (
 from aiogram.utils.chat_action import ChatActionSender
 
 from lunagpt.assistant import model_files, project_llm
+from lunagpt.assistant.project_card import Card
 from lunagpt.assistant.project_llm import CallFn
 from lunagpt.assistant.telegram import edit_screen, remove_menu, send_long, send_prompt
 from lunagpt.cad import carcass, jobs, kinds, naming, photo, runner, store, wall
@@ -65,16 +66,12 @@ TYPE_SIZE = "✍️ Напиши размер в миллиметрах отве
 AWAY = "⚠️ Служба, которая строит вещи, сейчас не отвечает. Ответы сохранены: нажми «🔁 Собрать», когда она вернётся."
 FAILED = "😿 Собрать не получилось: {why}. Ответы сохранены."
 ASK_BUILD = "Собираем так?"
-PASSPORT = (
-    "📄 Паспорт «{title}»: как выглядит, размеры и что внутри, детали для распила.\n"
-    "Распечатай или покажи мастеру. Перед распилом сверь размеры на месте."
-)
-CUT_LIST = "📋 Таблица деталей для распила: открывается в Excel и Google Таблицах."
 CHANGE = "✏️ Что поменять в «{title}»?"
 COPIED = "🧬 «{title}» — новый проект на основе «{source}». Что поменяем?"
 NOT_YOURS = "Этот проект не найден среди твоих."
 STALE = "Эта кнопка уже не действует. Вот проект сейчас."
-DRAWINGS = "📐 Чертежи «{title}» по ЕСКД: сборочный чертёж, спецификация и чертежи деталей. Это для мастера."
+AGREED = "✅ Делаем. Паспорт ниже: распечатай или покажи мастеру."
+CARD_CODES = {"pdf": "pdf", "dwg": "dwg", "cut": "cut", "3d": "3d", "f3": "f3", "arc": "ar"}  # older cards' buttons
 SEND_PHOTO = (
     "📷 Пришли фото или опиши словами, что хочешь сделать, ответом на это сообщение: «письменный стол с двумя "
     "ящиками», «кровать с ящиками под матрас 160 × 200»."
@@ -221,8 +218,10 @@ class PieceDesk:
         count: CountFn | None = None,
         may_ask: MayAskFn | None = None,
         to_engineer: EngineerFn | None = None,
+        card: Card | None = None,
     ) -> None:
         self._bot = bot
+        self._card = card or Card(bot, root)
         self._to_engineer = to_engineer
         self._root = root
         self._spawn = spawn
@@ -311,7 +310,9 @@ class PieceDesk:
             await self._say(user_id, message, NOT_YOURS, _keyboard([[_list()]]))
             return
         draft = Draft.load(project.piece)
-        if code == "a":
+        if code in CARD_CODES:
+            await self._card.handle(callback, member, project, CARD_CODES[code], ["", "", *args[2:]])
+        elif code == "a":
             await self._answer_button(callback, member, project, draft, args)
         elif code == "x":  # «✖ Отмена» under a size prompt: the question comes back
             await remove_menu(callback)
@@ -337,28 +338,9 @@ class PieceDesk:
         elif code == "go":  # nothing to change in a copy: build it as it is
             await remove_menu(callback)
             self._start_build(member, project)
-        elif code == "cut":
-            await self._cut_list(user_id, project)
-        elif code == "pdf":
-            await self._passport(user_id, project)
-        elif code == "dwg":
-            await self._drawings(user_id, project)
-        elif code == "3d":
-            rows = [[_button(f.button, "f3", project.number, f.code)] for f in model_files.FORMATS]
-            await send_long(self._bot, user_id, model_files.CHOOSE.format(title=project.title), _keyboard(rows))
-        elif code == "f3":
-            await remove_menu(callback)
-            await self._model(user_id, project, args[2] if len(args) > 2 else "")
         elif code == "sim":
             await self._drop_buttons(callback)
             await self._copy(member, project, draft)
-        elif code == "arc":
-            wanted = args[2] == "1" if len(args) > 2 else not project.archived
-            if project.archived != wanted:
-                project.archived = wanted
-                store.save(self._root, project)
-            await self._drop_buttons(callback)
-            await self.open(user_id, project, None, "📥 В архиве." if project.archived else "↩️ Вернула из архива.")
         elif code == "o":
             await self.open(user_id, project, message)
         else:
@@ -752,6 +734,7 @@ class PieceDesk:
         for name in VERSION_FILES:
             if (made / name).is_file():
                 shutil.copyfile(made / name, folder / naming.version_file(project.id, version.number, f"_{name}"))
+        (folder / store.DRAFT_FILE).write_text(json.dumps(draft.dump(), ensure_ascii=False), encoding="utf-8")
         version.ok, version.stage = True, "sketch"
         project.summary = facts[0]
         project.brief.warnings = notes
@@ -805,68 +788,20 @@ class PieceDesk:
     async def _approve(
         self, callback: CallbackQuery, member: AssistantMember, project: Project, number: int | None
     ) -> None:
-        """«✅ Делаем» under a picture: that version, the one in the picture, is the one to make."""
-        await self._drop_buttons(callback, "\n\n✅ Делаем")
+        """«✅ Делаем» under a picture: that version, the one in the picture, is the one to make. The
+        picture becomes the piece's card, and the passport comes below it."""
         chosen = next((v for v in store.built_versions(project) if v.number == number), None) or project.latest()
-        if chosen is not None:
-            chosen.approved = True
-        project.status = "done"
+        if chosen is None:
+            await self.open(member.telegram_id, project, None, STALE)
+            return
+        chosen.approved = True
+        if project.status != "built":
+            project.status = "done"
         store.save(self._root, project)
-        await self._passport(member.telegram_id, project, chosen.number if chosen is not None else None)
-
-    async def _passport(self, chat_id: int, project: Project, version: int | None = None) -> None:
-        version = version if version is not None else self._latest(project)
-        path = self._file(project, version, "passport.pdf") if version is not None else None
-        if path is None:
-            await self.open(chat_id, project, None, STALE)
-            return
-        markup = _keyboard(
-            [
-                [_button("📋 Распил", "cut", project.number), _button("📐 Чертежи", "dwg", project.number)],
-                [_button(model_files.BUTTON, "3d", project.number), _button("🧬 Похожую", "sim", project.number)],
-                [_list()],
-            ]
-        )
-        name = naming.version_file(project.id, version or 0, ".pdf")
-        await self._bot.send_document(
-            chat_id, FSInputFile(path, filename=name), caption=PASSPORT.format(title=project.title), reply_markup=markup
-        )
-
-    async def _drawings(self, chat_id: int, project: Project) -> None:
-        """The strict set for a craftsman: assembly drawing, specification, drawings of the parts."""
-        version = self._latest(project)
-        path = self._file(project, version, "drawings.pdf") if version is not None else None
-        if path is None:
-            await self.open(chat_id, project, None, STALE)
-            return
-        name = naming.version_file(project.id, version or 0, "_chertezhi.pdf")
-        await self._bot.send_document(
-            chat_id, FSInputFile(path, filename=name), caption=DRAWINGS.format(title=project.title)
-        )
-
-    async def _model(self, chat_id: int, project: Project, code: str) -> None:
-        """The piece as a 3D file in the form asked for: AR on an iPhone, a browser, an engineer's program."""
-        chosen = model_files.format_of(code)
-        version = self._latest(project)
-        if chosen is None or version is None:
-            await self.open(chat_id, project, None, STALE)
-            return
-        path = self._file(project, version, chosen.name)
-        if path is None:
-            await send_long(self._bot, chat_id, model_files.MISSING.format(title=project.title))
-            return
-        name = naming.version_file(project.id, version, chosen.suffix)
-        await self._bot.send_document(chat_id, FSInputFile(path, filename=name), caption=chosen.hint)
-
-    async def _cut_list(self, chat_id: int, project: Project) -> None:
-        version = self._latest(project)
-        path = self._file(project, version, "cut.csv") if version is not None else None
-        if path is None:
-            await self.open(chat_id, project, None, STALE)
-            return
-        name = naming.version_file(project.id, version or 0, "_raskroy.csv")
-        document = BufferedInputFile(path.read_bytes(), filename=name)
-        await self._bot.send_document(chat_id, document, caption=CUT_LIST)
+        message = callback.message if isinstance(callback.message, Message) else None
+        if not await self._card.redraw(message, project, AGREED):
+            await self._card.show(member.telegram_id, project, AGREED)
+        await self._card.handle(callback, member, project, "pdf", [])
 
     async def _offer_changes(self, chat_id: int, project: Project, draft: Draft, lead: str) -> None:
         buttons = [_button(label, "cg", project.number, code) for label, code in kinds.changes(draft)]
@@ -907,31 +842,7 @@ class PieceDesk:
                 draft.step = len(kinds.steps(draft)) - 1  # described but never built: the last question again
             await self._say(chat_id, message, *question_screen(project, draft))
             return
-        if message is not None:
-            await self._forget(chat_id, message.message_id)
-        shown = project.version(version)
-        rows: list[list[InlineKeyboardButton]] = []
-        if project.status != "done" or shown is None or not shown.approved:
-            # Built but not yet agreed to: without this the piece could never reach «Готовые».
-            rows.append([_button("✅ Делаем", "ok", project.number, version)])
-        rows += [
-            [_button("📄 Паспорт", "pdf", project.number), _button("📐 Чертежи", "dwg", project.number)],
-            [_button(model_files.BUTTON, "3d", project.number), _button("✏️ Изменить", "ch", project.number)],
-            [
-                _button("🧬 Похожую", "sim", project.number),
-                _button("↩️ Вернуть", "arc", project.number, 0)
-                if project.archived
-                else _button("📥 В архив", "arc", project.number, 1),
-            ],
-            [_list()],
-        ]
-        facts = [project.summary] if project.summary else []
-        text = caption(project, facts, project.brief.warnings, note)
-        picture = self._file(project, version, "show.png")
-        if picture is not None:
-            await self._bot.send_photo(chat_id, FSInputFile(picture), caption=text, reply_markup=_keyboard(rows))
-        else:
-            await send_long(self._bot, chat_id, text, _keyboard(rows))
+        await self._card.show(chat_id, project, note, message)
 
 
 def _list() -> InlineKeyboardButton:

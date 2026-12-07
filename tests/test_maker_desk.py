@@ -11,7 +11,7 @@ import pytest
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from telegram_fakes import fake_bot, last_sent, pressed
 
-from lunagpt.assistant import engineer, maker_desk, project_desk
+from lunagpt.assistant import engineer, maker_desk, project_card, project_desk
 from lunagpt.assistant.project_desk import ProjectDesk
 from lunagpt.cad import jobs, store
 from lunagpt.cad.jobs import RunResult, Shown
@@ -169,9 +169,11 @@ async def test_from_words_to_the_final_with_the_checker_report_and_files(world: 
         "📋 Распил",
         "📱 3D-модель",
         "✏️ Изменить",
-        "📥 В архив",
+        "⋯ Ещё",
         "← Проекты",
     ]
+    assert pressed(done, "✏️ Изменить")[0] == "mk:ch:1" and "1200 × 600 × 750" not in caption
+    assert "120 × 60 × 75 см" in caption and "✅ готов · версия 2" in caption
     assert w.checker_calls == 1 and len(w.runs) == 3  # the final's run, then once more with the passport words
     project = w.project()
     assert project.status == "done" and project.versions[-1].stage == "final" and project.versions[-1].approved
@@ -320,7 +322,8 @@ async def test_a_change_to_a_finished_piece_that_is_not_liked_leaves_it_as_it_wa
     assert titles(changed) == ["✅ Делаем", "✏️ Поправить", "↩️ Оставить как было", "← Проекты", "📥 В архив"]
     await w.press(changed, "↩️ Оставить как было")
     project = w.project()
-    assert project.status == "done" and project.contract == project.made and project.contract["width_mm"] == 1200
+    assert project.status == "done" and project.contract is not None and project.contract == project.made
+    assert project.contract["width_mm"] == 1200
     caption, done = w.photo()
     assert caption.startswith("↩️ Оставила «Письменный стол» как было.") and "📄 Паспорт" in titles(done)
 
@@ -331,7 +334,7 @@ async def test_work_cut_off_by_a_restart_is_told_with_a_way_to_start_again(world
     project = w.project()
     project.job = store.Job(id="engineer", stage="sketch", version=0)
     store.save(w.root, project)
-    assert await w.desk.resume() == 0  # nothing for the old watcher to wait for
+    assert await w.desk.resume() == 1  # its person is told
     text, again = last_sent(w.bot)
     assert text == maker_desk.INTERRUPTED.format(title="Письменный стол") and "🔁 Ещё раз" in titles(again)
     assert w.project().job is None and w.project().failure
@@ -368,6 +371,62 @@ def test_the_planner_is_told_to_build_what_is_asked_whole() -> None:
 
 
 def test_what_the_engineer_could_not_do_is_said_under_the_final() -> None:
-    lines = maker_desk.report_lines({"met": 5, "total": 5, "unmet": "Ручек на верхних шкафах нет. " * 20})
+    lines = project_card.report_lines({"met": 5, "total": 5, "unmet": "Ручек на верхних шкафах нет. " * 20})
     said = next(line for line in lines if line.startswith("Инженер: "))
     assert said.endswith("…") and len(said) <= len("Инженер: ") + maker_desk.UNMET_CHARS + 1
+
+
+async def test_a_project_of_the_first_way_is_changed_by_the_engineer_from_its_plan(world: World) -> None:
+    w = world
+    old = store.create(w.root, "Слесарный стол", OWNER)
+    old.requirements = jobs.Requirements(width_mm=1500, height_mm=900, depth_mm=600)
+    old.brief = store.Brief(kind="стол", material="LDSP18", description="Рабочий стол с открытыми полками.")
+    old.decor, old.status = "sonoma", "done"
+    version = store.add_version(w.root, old, "panel('bok', 'Боковина', (18, 596, 864))")
+    folder = store.version_path(w.root, old.id, 1)
+    for suffix in ("_albom.pdf", "_vid-1.png", ".glb"):
+        (folder / f"{old.id}_v01{suffix}").write_bytes(b"file")
+    (folder / store.LEGACY_RESULT).write_text("{}", encoding="utf-8")
+    version.ok, version.stage = True, "final"
+    store.save(w.root, old)
+
+    await w.press(w.desk.library(member(), "d")[1], "Слесарный стол")
+    caption, card = w.photo()
+    assert "150 × 60 × 90 см" in caption and "📄 Паспорт" in titles(card)
+    await w.press(card, "✏️ Изменить", caption=caption)
+    w.planner = [("plan", {**PLAN[1], "title": "Слесарный стол", "width_mm": 1800, "depth_mm": 600})]
+    assert await w.desk.on_input(member(), "шире, 180 см")
+    shown = w.planner_saw[-1][0]["content"]
+    assert "Уже показанный план" in shown and "Рабочий стол с открытыми полками." in shown and "1500" in shown
+    text, plan = last_sent(w.bot)
+    assert "180 × 60 × 75 см" in text and "↩️ Оставить как было" in titles(plan)
+    await w.press(plan, "✅ Делаем")
+    # the old script is of the first way, which today's engineer cannot run: it builds anew from the plan
+    assert "panel(" not in json.dumps(w.engineer_saw[0], ensure_ascii=False)
+    caption, sketch = w.photo()
+    assert caption.startswith("📐 Эскиз «Слесарный стол», версия 2")
+
+
+async def test_a_similar_piece_starts_from_the_plan_and_the_model_of_the_finished_one(world: World) -> None:
+    w = world
+    plan = await to_plan(w)
+    await w.press(plan, "✅ Делаем")
+    caption, sketch = w.photo()
+    await w.press(sketch, "✅ Делаем", caption=caption)
+    caption, done = w.photo()
+    more = await w.press(done, "⋯ Ещё", caption=caption)
+    await w.press(more.message.edit_reply_markup.call_args.kwargs["reply_markup"], "🧬 Похожую", caption=caption)
+    source, copy = sorted(store.projects(w.root), key=lambda p: p.number)
+    assert copy.title == "Письменный стол — вариант" and copy.status == "brief" and copy.based_on is not None
+    assert (
+        copy.contract
+        and copy.contract["width_mm"] == 1200
+        and copy.chat[: len(source.chat)] == source.chat
+        and not source.based_on
+    )
+    text, buttons = last_sent(w.bot)
+    assert text.startswith("🧬 «Письменный стол — вариант» — новый проект") and "✅ Делаем" in titles(buttons)
+    final_script = store.script_of(w.root, source.id, source.versions[-1].number)
+    w.engineer_saw.clear()
+    await w.press(buttons, "✅ Делаем")
+    assert final_script and final_script in json.dumps(w.engineer_saw[0], ensure_ascii=False)
