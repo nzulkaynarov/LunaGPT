@@ -369,9 +369,12 @@ async def test_a_hall_from_a_photo_is_read_once_said_back_and_built_to_the_place
     project = w.project()
     assert project.title == "Прихожая со скамьёй" and project.photos == ["refs/01.jpg"]
     text, sizes = w.screen(callback)
-    assert text.startswith("📷 Прихожая со скамьёй · 1 из 3") and "📏 Ширина, мм?" in text
+    assert text.startswith("📷 Прихожая со скамьёй · 1 из 4") and "📏 Ширина, мм?" in text
     for answer in ("2400", "2600", "450"):
         callback = await w.press(w.screen(callback)[1] if answer != "2400" else sizes, answer)
+    text, held = w.screen(callback)  # a photo does not show what lies on the shelves: it is asked
+    assert "📦 Что будет на полках?" in text and titles(held)[:4] == ["📚 Книги", "🍽 Посуда", "🧺 Вещи", "👕 Бельё"]
+    callback = await w.press(held, "🧺 Вещи")
     (job,) = w.built
     assert "Part.makeCylinder" in job.script and "'Сиденье'" in job.script and job.facts[0].startswith("2400 × 2590")
     caption, markup = w.photo()
@@ -382,7 +385,7 @@ async def test_a_hall_from_a_photo_is_read_once_said_back_and_built_to_the_place
     await w.press(markup, "✏️ Изменить", caption=caption)
     card_text, card = last_sent(w.bot)
     assert card_text == "✏️ Что поменять в «Прихожая со скамьёй»?"
-    assert titles(card) == ["📏 Размеры", "🎨 Цвета", "🚪 Ручки и фасады", "← Проекты"]
+    assert titles(card) == ["📏 Размеры", "🗂 Внутри", "🎨 Цвета", "🚪 Ручки и фасады", "← Проекты"]
     callback = await w.press(card, "🚪 Ручки и фасады")
     callback = await w.press(w.screen(callback)[1], "Скобы")
     await w.press(w.screen(callback)[1], "Гладкие")
@@ -488,3 +491,39 @@ async def test_a_photo_that_cannot_be_read_says_so_and_one_of_no_boxes_goes_to_t
     opening = w.planner_saw[-1][1]["content"][1]["text"]
     assert "хочу такой" in opening and "письменный стол" in opening  # the words and what was seen go along
     assert store.projects(w.root) == []  # nothing is kept from a photo that was not agreed on
+
+
+def test_books_on_a_bookcase_from_a_photo_get_a_partition_that_lighter_things_do_not_need() -> None:
+    from lunagpt.cad import carcass, photo, wall
+
+    reading = {
+        "is_furniture": True, "what": "шкаф-стеллаж", "layout": "piece", "piece": "cab",
+        "columns": [{"width_share": 1, "tiers": [
+            {"part": "base_cabinet", "height_share": 0.4, "doors": 2},
+            {"part": "open_shelves", "height_share": 0.6, "shelves": 2},
+        ]}],
+        "fronts": "flat", "handles": "bar", "colors": {"body": "#3a3d42"}, "color_names": {"body": "графит"},
+    }  # fmt: skip
+
+    def shelf_spans(holds: str) -> list[float]:
+        draft = kinds.start("photo-cab")
+        draft.reading = reading
+        assert kinds.steps(draft) == ("width", "height", "depth", "holds")
+        for value in ("800", "2000", "400", holds):
+            kinds.answer(draft, value)
+        built = piece_desk.look(photo.wall_of(reading, 800, 2000, 400), draft.settings)
+        return [carcass.section_width(spec) for spec, _ in wall.layout(built) if spec is not None and spec.shelves]
+
+    # 768 mm of 16 mm chipboard sags under books (the norm allows about 560): the shelves are halved.
+    assert shelf_spans("books") == [376.0] and shelf_spans("things") == [768.0]
+    books = kinds.start("photo-cab")
+    books.reading = reading
+    for value in ("800", "2000", "400", "books"):
+        kinds.answer(books, value)
+    notes = piece_desk.PieceDesk._made(books)[2]
+    assert "В «Стеллаж 1» поставила перегородку, которой нет на фото: полка 768 мм под «книги» прогнулась бы" in (
+        " ".join(notes)
+    )
+    plain = kinds.start("photo-chest")
+    plain.reading = {**reading, "columns": [{"tiers": [{"part": "drawers", "drawers": 4}]}]}
+    assert kinds.steps(plain) == ("width", "height", "depth")  # nothing lies on drawers: not asked
