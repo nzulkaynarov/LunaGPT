@@ -34,7 +34,7 @@ from aiogram.types import (
 )
 from aiogram.utils.chat_action import ChatActionSender
 
-from lunagpt.assistant import engineer, llm, project_llm
+from lunagpt.assistant import engineer, llm, model_files, project_llm
 from lunagpt.assistant.engineer import Contract, Outcome
 from lunagpt.assistant.project_llm import CallFn
 from lunagpt.assistant.telegram import edit_screen, remove_menu, send_long, send_prompt
@@ -58,6 +58,7 @@ UNMET_CHARS = 240
 SIZE_LIMITS = (20.0, 12000.0)  # mm: a planter's wall to a wall of furniture
 VERSION_FILES = (
     "passport.pdf", "cut.csv", "show.png", "show_open.png", "drawings.pdf", "look_1.png", "look_2.png", "look_3.png",
+    *model_files.NAMES,
 )  # fmt: skip
 CountFn = Callable[[int, str, float], Awaitable[None]]
 CallerFn = Callable[[list[float]], CallFn]
@@ -548,6 +549,14 @@ class MakerDesk:
             await self._file(user_id, project, "drawings.pdf", "_chertezhi.pdf", DRAWINGS)
         elif code == "cut":
             await self._file(user_id, project, "cut.csv", "_raskroy.csv", CUT_LIST)
+        elif code == "3d":
+            rows = [[_button(f.button, "f3", project.number, f.code)] for f in model_files.FORMATS]
+            await send_long(self._bot, user_id, model_files.CHOOSE.format(title=project.title), _keyboard(rows))
+        elif code == "f3":
+            await remove_menu(callback)
+            chosen = model_files.format_of(args[2] if len(args) > 2 else "")
+            if chosen is not None:
+                await self._file(user_id, project, chosen.name, chosen.suffix, chosen.hint, model_files.MISSING)
         elif code == "arc":
             wanted = args[2] == "1" if len(args) > 2 else not project.archived
             project.archived = wanted
@@ -787,14 +796,20 @@ class MakerDesk:
         return _keyboard(
             [
                 [_button("📄 Паспорт", "pdf", project.number), _button("📐 Чертежи", "dwg", project.number)],
-                [_button("📋 Распил", "cut", project.number), _button("✏️ Изменить", "ch", project.number)],
-                [archive, _list()],
+                [_button("📋 Распил", "cut", project.number), _button(model_files.BUTTON, "3d", project.number)],
+                [_button("✏️ Изменить", "ch", project.number), archive],
+                [_list()],
             ]
         )
 
-    async def _file(self, chat_id: int, project: Project, name: str, suffix: str, caption: str) -> None:
+    async def _file(
+        self, chat_id: int, project: Project, name: str, suffix: str, caption: str, missing: str = ""
+    ) -> None:
         final = [v for v in store.built_versions(project) if v.stage == "final"]
         path = self._path(project, final[-1].number, name) if final else None
+        if path is None and final and missing:  # a version made before this file was: say so, plainly
+            await send_long(self._bot, chat_id, missing.format(title=project.title))
+            return
         if path is None:
             await self.open(chat_id, project, None, STALE)
             return

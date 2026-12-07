@@ -2,8 +2,9 @@
 in the parts' own colours, from three sides, so the engineer and the checker can look at it.
 
 Reads `build.json` and the STL files beside it; writes look_1.png (front left), look_2.png (front right)
-and look_3.png (from above): fast working pictures. Then show.png and show_open.png, the pictures meant
-for a person: the piece in a room with its surfaces finished, closed and in use.
+and look_3.png (from above): fast working pictures. Then model.glb and model.usdz, the piece in its colours
+for a phone (AR on an iPhone, Android, a browser), and show.png and show_open.png, the pictures meant for
+a person: the piece in a room with its surfaces finished, closed and in use.
 """
 
 import json
@@ -77,6 +78,27 @@ def finish(obj: Any, name: str, rgb: list[float], material: str) -> None:
     if max(obj.dimensions) < 6.0:  # not the room's floor
         edge = obj.modifiers.new("edge", "BEVEL")  # a real board's edge catches the light; a sharp one looks drawn
         edge.width, edge.segments, edge.limit_method = 0.0008, 2, "ANGLE"
+
+
+def export(folder: str, objects: list[Any]) -> None:
+    """The piece alone, in its plain colours and in metres, as files a phone opens. A failure costs these
+    files, never the pictures or the model."""
+    try:
+        bpy.ops.object.select_all(action="DESELECT")
+        for obj in objects:
+            obj.select_set(True)
+        bpy.ops.export_scene.gltf(filepath=os.path.join(folder, "model.glb"), export_format="GLB", use_selection=True)
+        bpy.ops.wm.usd_export(
+            filepath=os.path.join(folder, "model.usdz"),
+            selected_objects_only=True,
+            export_materials=True,
+            convert_orientation=True,
+            export_global_forward_selection="NEGATIVE_Z",
+            export_global_up_selection="Y",
+        )
+    except Exception:
+        with open(os.path.join(folder, "export_error.txt"), "w", encoding="utf-8") as fh:
+            fh.write(traceback.format_exc())
 
 
 def show(folder: str, build: dict[str, Any], objects: list[Any], low: Any, high: Any, floor: Any) -> None:
@@ -169,6 +191,7 @@ def main() -> None:
         obj.name = part["name"][:60]
         obj.data.materials.append(surface(part["name"], part["color"]))
         objects.append(obj)
+    export(folder, objects)  # before the floor and the lights join the scene
     corners = [o.matrix_world @ Vector(c) for o in objects for c in o.bound_box]
     low = Vector([min(c[i] for c in corners) for i in range(3)])
     high = Vector([max(c[i] for c in corners) for i in range(3)])
