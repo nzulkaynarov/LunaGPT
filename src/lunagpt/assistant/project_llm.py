@@ -21,8 +21,8 @@ from lunagpt.cad.store import Project
 
 logger = logging.getLogger("lunagpt.assistant.projects")
 
-# Luna's gateway key has no access to luna-pro (Claude Opus); luna-smart (Claude Sonnet) wrote a cabinet
-# with doors that passed every check at the first attempt (trial of 2026-12-04, 21 s, about 2 cents).
+# luna-smart (Claude Sonnet) wrote a cabinet with doors that passed every check at the first attempt
+# (trial of 2026-12-04, 21 s, about 2 cents).
 CONSULTANT_MODELS = ("luna-smart",)
 ENGINEER_MODELS = ("luna-smart",)
 CONSULTANT_TOKENS = 1500

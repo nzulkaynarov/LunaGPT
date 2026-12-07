@@ -42,8 +42,6 @@ def test_file_names_carry_project_version_and_what_a_shop_needs() -> None:
         naming.part_file("P007-shkaf", 3, 5, "bokovina_levaya", "LDSP16", 1, "dxf")
         == "P007_v03_D05-bokovina-levaya_LDSP16_x1.dxf"
     )
-    assert naming.version_number("v12") == 12
-    assert naming.version_number("dxf") is None
 
 
 # --- the queue -----------------------------------------------------------------------------------

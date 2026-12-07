@@ -11,7 +11,7 @@ import pytest
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from telegram_fakes import fake_bot, last_sent, pressed
 
-from lunagpt.assistant import engineer, maker_desk
+from lunagpt.assistant import engineer, maker_desk, project_desk
 from lunagpt.assistant.project_desk import ProjectDesk
 from lunagpt.cad import jobs, store
 from lunagpt.cad.jobs import RunResult, Shown
@@ -152,7 +152,7 @@ async def to_plan(w: World) -> InlineKeyboardMarkup:
 async def test_from_words_to_the_final_with_the_checker_report_and_files(world: World) -> None:
     w = world
     plan = await to_plan(w)
-    assert w.project().status == "brief" and titles(plan) == ["✅ Делаем", "✏️ Поправить", "← Проекты"]
+    assert w.project().status == "brief" and titles(plan) == ["✅ Делаем", "✏️ Поправить", "← Проекты", "🗑 Удалить"]
     await w.press(plan, "✅ Делаем")
     caption, sketch = w.photo()
     assert caption.startswith("📐 Эскиз «Письменный стол», версия 1") and "1200 × 600 × 750 мм" in caption
@@ -265,6 +265,64 @@ async def test_a_planner_that_fails_says_so_and_the_question_waits(world: World)
     await w.desk.maker.start(member(), "скамейка во двор")
     assert await w.desk.on_input(member(), "150 см")
     assert last_sent(w.bot)[0] == maker_desk.MODELS_DOWN and w.desk.in_session(OWNER)
+
+
+async def test_a_planner_that_fails_before_anything_is_kept_does_not_say_it_was_saved(world: World) -> None:
+    import httpx
+
+    w = world
+    w.planner = [httpx.ConnectError("down")]
+    await w.desk.maker.start(member(), "скамейка во двор")
+    text, again = last_sent(w.bot)
+    assert text == maker_desk.NOT_STARTED and titles(again) == ["➕ Новая вещь", "← Проекты"]
+    assert store.projects(w.root) == [] and not w.desk.in_session(OWNER)
+
+
+async def test_a_draft_can_be_deleted_after_one_question_and_what_was_built_cannot(world: World) -> None:
+    w = world
+    plan = await to_plan(w)
+    asked = await w.press(plan, "🗑 Удалить")  # the button belongs to the projects list: routed there by prefix
+    text, sure = asked.message.edit_text.call_args.args[0], asked.message.edit_text.call_args.kwargs["reply_markup"]
+    assert text == "🗑 Удалить черновик «Письменный стол»? Ответы и фото в нём пропадут."
+    assert titles(sure) == ["🗑 Да, удалить", "← Нет, оставить"] and w.project().title == "Письменный стол"
+    kept = await w.press(sure, "← Нет, оставить")
+    assert kept.message.edit_text.call_args.args[0].startswith("📋 План: Письменный стол")
+    gone = await w.press(sure, "🗑 Да, удалить")
+    assert gone.message.edit_text.call_args.args[0].startswith("🗑 Черновик «Письменный стол» удалён.")
+    assert store.projects(w.root) == [] and not list(w.root.glob("P0*"))
+
+    w.desk.maker._taps.clear()  # the next project gets the same number, so its buttons carry the same data
+    plan = await to_plan(w)
+    await w.press(plan, "✅ Делаем")
+    caption, sketch = w.photo()
+    assert titles(sketch) == ["✅ Делаем", "✏️ Поправить", "← Проекты", "📥 В архив"]  # built: put away, never deleted
+    w.desk.maker._taps.clear()
+    refused = await w.press(sure, "🗑 Да, удалить")  # the old confirmation, pressed again on the new project
+    assert refused.message.edit_text.call_args.args[0] == project_desk.STALE and w.project().versions
+    put_away = await w.press(sketch, "📥 В архив", caption=caption)
+    put_away.message.edit_reply_markup.assert_awaited()
+    assert w.project().archived and "↩️ Вернуть" in titles(w.photo()[1])
+
+
+async def test_a_change_to_a_finished_piece_that_is_not_liked_leaves_it_as_it_was(world: World) -> None:
+    w = world
+    plan = await to_plan(w)
+    await w.press(plan, "✅ Делаем")
+    caption, sketch = w.photo()
+    await w.press(sketch, "✅ Делаем", caption=caption)
+    caption, done = w.photo()
+    assert w.project().made == w.project().contract and "↩️ Оставить как было" not in titles(done)
+    await w.press(done, "✏️ Изменить", caption=caption)
+    w.planner = [("plan", {**PLAN[1], "width_mm": 1400})]
+    assert await w.desk.on_input(member(), "шире, 140 см")
+    text, changed = last_sent(w.bot)
+    assert "140 × 60 × 75 см" in text and w.project().status == "brief"
+    assert titles(changed) == ["✅ Делаем", "✏️ Поправить", "↩️ Оставить как было", "← Проекты", "📥 В архив"]
+    await w.press(changed, "↩️ Оставить как было")
+    project = w.project()
+    assert project.status == "done" and project.contract == project.made and project.contract["width_mm"] == 1200
+    caption, done = w.photo()
+    assert caption.startswith("↩️ Оставила «Письменный стол» как было.") and "📄 Паспорт" in titles(done)
 
 
 async def test_work_cut_off_by_a_restart_is_told_with_a_way_to_start_again(world: World) -> None:

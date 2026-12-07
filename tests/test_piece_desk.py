@@ -221,6 +221,32 @@ async def test_a_wardrobe_from_sizes_to_its_passport(world: World) -> None:
     ]  # fmt: skip
 
 
+async def test_a_draft_can_be_deleted_and_a_piece_left_at_its_picture_can_still_be_agreed_to(world: World) -> None:
+    w = world
+    callback = await walk(w, "📚 Стеллаж", "800")
+    text, markup = w.screen(callback)
+    assert titles(markup)[-2:] == ["⏸ Отложить", "🗑 Удалить"]  # nothing built: started by mistake, it can go
+    asked = await w.press(markup, "🗑 Удалить")
+    sure = w.screen(asked)[1]
+    assert w.screen(asked)[0].startswith("🗑 Удалить черновик «Стеллаж»?")
+    gone = await w.press(sure, "🗑 Да, удалить")
+    assert w.screen(gone)[0].startswith("🗑 Черновик «Стеллаж» удалён.") and store.projects(w.root) == []
+
+    callback = await walk(w, "📚 Стеллаж", "800", "1800", "300", "1", "4", "🧺 Вещи", "Белый")
+    caption, _ = w.photo()
+    project = w.project()
+    assert project.status == "brief" and len(project.versions) == 1
+    # The person left at the picture and came back from the list: the piece can still be agreed to.
+    opened = await w.press(w.desk.library(member())[1], "Стеллаж")
+    caption, card = w.photo()
+    assert titles(card)[0] == "✅ Делаем" and "🗑 Удалить" not in titles(card)
+    await w.press(card, "✅ Делаем", caption=caption)
+    assert w.project().status == "done" and w.project().versions[0].approved
+    await w.press(w.desk.library(member(), "d")[1], "Стеллаж")
+    assert "✅ Делаем" not in titles(w.photo()[1])  # agreed to: nothing left to agree to
+    assert opened is not None
+
+
 async def test_changing_one_thing_asks_only_about_it_and_builds_a_new_version(world: World) -> None:
     w = world
     await walk(w, "📚 Стеллаж", "800", "1800", "300", "2", "4", "📚 Книги", "Белый")

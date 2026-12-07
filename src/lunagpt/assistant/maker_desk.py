@@ -47,6 +47,8 @@ logger = logging.getLogger("lunagpt.assistant.maker")
 
 PREFIX = "mk"  # "pm" belongs to the people money buttons
 LIST = "pj:l:a:0"  # back to the projects list, which project_desk draws
+REMOVE = "pj:del:{number}"  # delete a draft, which project_desk asks about and does
+NEW = "pz:new"  # the first screen of a new piece, which piece_desk draws
 PLANNER_MODEL = "luna-smart"
 PLANNER_TOKENS = 3000
 PLANNER_TIMEOUT_SECONDS = 120.0
@@ -77,6 +79,9 @@ PARTIAL_HEAD = "⚠️ «{title}»: документы готовы, но про
 CHANGE_PROMPT = "✏️ Напиши, что поменять, ответом на это сообщение: «шире, 140 см», «без ящиков», «белый»."
 ANSWER_HINT = "Выбери вариант или ответь своими словами."
 MODELS_DOWN = "😿 Модели сейчас недоступны. Попробуй ещё раз чуть позже: всё сказанное сохранено."
+NOT_STARTED = "😿 Модели сейчас недоступны, и вещь я начать не смогла. Попробуй ещё раз чуть позже."
+AS_IT_WAS = "↩️ Оставила «{title}» как было."
+TELL = "Расскажи, что сделать."
 AWAY = "⚠️ Служба, которая строит модели, сейчас не отвечает. Всё сохранено: нажми «🔁 Ещё раз», когда она вернётся."
 FAILED = "😿 Не получилось: {why}. Всё сохранено, можно попробовать ещё раз или поменять план."
 INTERRUPTED = "⚠️ Работа над «{title}» прервалась: Luna перезапускалась. Всё сохранено, нажми «🔁 Ещё раз»."
@@ -443,10 +448,12 @@ class MakerDesk:
                 raise ValueError("a question without words")
         except (httpx.HTTPError, ValueError, KeyError, TypeError, project_llm.ModelsDown) as exc:
             logger.warning("the planner failed: %s", type(exc).__name__)
-            again = _keyboard([[_list()]])
-            await send_long(self._bot, user_id, MODELS_DOWN, again)
-            if project is not None:
-                self._waiting[user_id] = Waiting(project.number, "answer", time.monotonic())
+            if project is None:  # nothing was kept: say so, with the way to start again
+                start = InlineKeyboardButton(text="➕ Новая вещь", callback_data=NEW)
+                await send_long(self._bot, user_id, NOT_STARTED, _keyboard([[start], [_list()]]))
+                return True
+            await send_long(self._bot, user_id, MODELS_DOWN, _keyboard(self._ways_out(project)))
+            self._waiting[user_id] = Waiting(project.number, "answer", time.monotonic())
             return True
         finally:
             self._thinking.discard(user_id)
@@ -456,8 +463,10 @@ class MakerDesk:
         if name == "aside":
             return False
         if name == "advise":
-            rows = [[_list()]]
+            rows = self._ways_out(project) if project is not None else [[_list()]]
             await send_long(self._bot, user_id, str(args.get("text") or "").strip() or MODELS_DOWN, _keyboard(rows))
+            if project is not None:  # advice inside a project: what is said next is still about it
+                self._waiting[user_id] = Waiting(project.number, "answer", time.monotonic())
             return True
         if project is None:
             project = store.create(self._root, str(args.get("title") or "Новая вещь").strip()[:60], user_id)
@@ -493,7 +502,7 @@ class MakerDesk:
             for i, option in enumerate(question.options)
         ]
         text = "\n\n".join(part for part in (lead, question.text, ANSWER_HINT) if part)
-        return text, _keyboard([*buttons, [_list()]])
+        return text, _keyboard([*buttons, *self._ways_out(project)])
 
     async def _plan(self, member: AssistantMember, project: Project, plan: dict[str, Any]) -> None:
         project.contract = plan
@@ -506,12 +515,30 @@ class MakerDesk:
         await send_long(self._bot, member.telegram_id, plan_card(plan), self._plan_buttons(project))
 
     def _plan_buttons(self, project: Project) -> InlineKeyboardMarkup:
-        return _keyboard(
-            [
-                [_button("✅ Делаем", "ok", project.number, 0), _button("✏️ Поправить", "ch", project.number)],
-                [_list()],
-            ]
-        )
+        rows = [[_button("✅ Делаем", "ok", project.number, 0), _button("✏️ Поправить", "ch", project.number)]]
+        return _keyboard([*rows, *self._ways_out(project)])
+
+    @staticmethod
+    def _finished(project: Project) -> bool:
+        return any(v.stage == "final" for v in store.built_versions(project))
+
+    @staticmethod
+    def _shelf(project: Project) -> InlineKeyboardButton:
+        """Put the project away, bring it back, or, while nothing is built in it, delete the draft."""
+        if project.archived:
+            return _button("↩️ Вернуть", "arc", project.number, 0)
+        if store.removable(project):
+            return InlineKeyboardButton(text="🗑 Удалить", callback_data=REMOVE.format(number=project.number))
+        return _button("📥 В архив", "arc", project.number, 1)
+
+    def _ways_out(self, project: Project) -> list[list[InlineKeyboardButton]]:
+        """Under every card: back to the finished piece when a change to it was not liked, then the way out."""
+        back = project.status != "done" and project.made and self._finished(project)
+        rows = [[_button("↩️ Оставить как было", "kb", project.number)]] if back else []
+        return [*rows, [_list(), self._shelf(project)]]
+
+    def building(self, project_id: str) -> bool:
+        return project_id in self._building
 
     # ------------------------------------------------------------------ buttons
 
@@ -561,7 +588,14 @@ class MakerDesk:
             wanted = args[2] == "1" if len(args) > 2 else not project.archived
             project.archived = wanted
             store.save(self._root, project)
+            await _drop_buttons(callback)
             await self.open(user_id, project, None, "📥 В архиве." if wanted else "↩️ Вернула из архива.")
+        elif code == "kb" and project.made and self._finished(project) and project.id not in self._building:
+            project.contract, project.status = dict(project.made), "done"
+            project.question, project.failure = None, ""
+            store.save(self._root, project)
+            await _drop_buttons(callback)
+            await self.open(user_id, project, None, AS_IT_WAS.format(title=project.title))
         else:
             await self.open(user_id, project, message, STALE)
 
@@ -707,7 +741,7 @@ class MakerDesk:
         markup = _keyboard(
             [
                 [_button("✅ Делаем", "ok", project.number, version), _button("✏️ Поправить", "ch", project.number)],
-                [_list()],
+                *self._ways_out(project),
             ]
         )
         await self._show(user_id, project, version, "\n".join(line for line in lines if line is not None), markup)
@@ -754,6 +788,7 @@ class MakerDesk:
         project.summary = outcome.summary or project.summary
         project.assembly = [line for line in outcome.how_to_make.splitlines() if line.strip()][:20]
         project.report = report_of(outcome)
+        project.made = dict(plan)
         project.status, project.job, project.failure = "done", None, ""
         store.save(self._root, project)
         head = FINAL_HEAD if outcome.accepted else PARTIAL_HEAD
@@ -788,11 +823,7 @@ class MakerDesk:
         await send_long(self._bot, chat_id, text, markup)
 
     def _done_buttons(self, project: Project) -> InlineKeyboardMarkup:
-        archive = (
-            _button("↩️ Вернуть", "arc", project.number, 0)
-            if project.archived
-            else _button("📥 В архив", "arc", project.number, 1)
-        )
+        archive = self._shelf(project)
         return _keyboard(
             [
                 [_button("📄 Паспорт", "pdf", project.number), _button("📐 Чертежи", "dwg", project.number)],
@@ -825,12 +856,13 @@ class MakerDesk:
             return
         head = [note] if note else []
         if project.id in self._building or project.job is not None:
-            await send_long(self._bot, chat_id, "\n\n".join([*head, BUSY.format(title=project.title)]))
+            wait = _keyboard([[_list()]])
+            await send_long(self._bot, chat_id, "\n\n".join([*head, BUSY.format(title=project.title)]), wait)
             return
         if project.failure:
             text = "\n\n".join([*head, FAILED.format(why=project.failure)])
             rows = [[_button("🔁 Ещё раз", "r", project.number), _button("✏️ Поправить", "ch", project.number)]]
-            await send_long(self._bot, chat_id, text, _keyboard([*rows, [_list()]]))
+            await send_long(self._bot, chat_id, text, _keyboard([*rows, *self._ways_out(project)]))
             return
         if project.status == "talk" and project.question is not None:
             self._waiting[chat_id] = Waiting(project.number, "answer", time.monotonic())
@@ -856,7 +888,7 @@ class MakerDesk:
                         _button("✅ Делаем", "ok", project.number, latest[-1].number),
                         _button("✏️ Поправить", "ch", project.number),
                     ],
-                    [_list()],
+                    *self._ways_out(project),
                 ]
             )
             await self._show(chat_id, project, latest[-1].number, "\n".join(lines), markup)
@@ -867,7 +899,8 @@ class MakerDesk:
             return
         # Nothing built and nothing asked: the conversation goes on from what was said.
         self._waiting[chat_id] = Waiting(project.number, "answer", time.monotonic())
-        await send_long(self._bot, chat_id, "\n\n".join([*head, f"🏗 {project.title}", "Расскажи, что сделать."]))
+        text = "\n\n".join([*head, f"🏗 {project.title}", TELL])
+        await send_long(self._bot, chat_id, text, _keyboard(self._ways_out(project)))
 
     async def _say(self, chat_id: int, message: Message | None, text: str, markup: InlineKeyboardMarkup) -> None:
         if message is not None and message.text is not None:

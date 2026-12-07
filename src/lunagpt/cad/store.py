@@ -108,6 +108,7 @@ class Project(BaseModel):
     # A piece the engineer builds from an agreed plan (what assistant/maker_desk.py keeps of it: the
     # contract's fields and the sizes), and what the checker said of the last final build.
     contract: dict[str, Any] | None = None
+    made: dict[str, Any] | None = None  # the plan the last finished version was built from
     report: dict[str, Any] = Field(default_factory=dict)
 
     def latest(self) -> Version | None:
@@ -194,6 +195,19 @@ def script_of(root: Path, project_id: str, version: int) -> str | None:
         return (version_path(root, project_id, version) / SCRIPT_FILE).read_text(encoding="utf-8")
     except OSError:
         return None
+
+
+def removable(project: Project) -> bool:
+    """Whether a project is only a draft: nothing was ever built in it and nothing is being built."""
+    return not built_versions(project) and project.job is None
+
+
+def remove(root: Path, project: Project) -> bool:
+    """Delete a draft for good. A project with a built version is never deleted, only put away."""
+    if not removable(project):
+        return False
+    shutil.rmtree(project_dir(root, project.id), ignore_errors=True)
+    return True
 
 
 Shelf = Literal["active", "done", "archive"]
