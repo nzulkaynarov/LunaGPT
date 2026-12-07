@@ -77,7 +77,7 @@ FORK_PROMPT = (
 PROMPTS = {"new": NEW_PROMPT, "change": CHANGE_PROMPT, "search": SEARCH_PROMPT, "rename": RENAME_PROMPT}
 CANCEL = "c"  # «✖ Отмена» under a prompt of this section
 EMPTY_SHELF = {
-    "active": "Здесь пока пусто. Нажми «➕ Новый проект» и опиши, что хочешь сделать.",
+    "active": "Здесь пока пусто. Нажми «➕ Новая вещь»: пришли фото, опиши словами или выбери готовую.",
     "done": "Готовых проектов пока нет.",
     "archive": "В архиве ничего нет.",
 }
@@ -122,7 +122,10 @@ NO_PRICE = (
 )
 OFFER_BUTTON = "🏗 Начать проект"
 FOUND_NONE = "Не нашла проектов по слову «{query}». Все твои проекты — в «🏗 Проекты»."
-BUILT_NOTE = "🔨 Отлично, «{title}» собрано! Если захочешь похожую вещь, нажми «🧬 Сделать на основе»."
+BUILT_NOTE = "🔨 Отлично, «{title}» собрано! Если захочешь похожую вещь, нажми «🧬 На основе»."
+REMOVE, REMOVE_YES = "del", "dely"  # «🗑 Удалить» on a draft of any way, and the answer to "are you sure"
+REMOVE_ASK = "🗑 Удалить черновик «{title}»? Ответы и фото в нём пропадут."
+REMOVED = "🗑 Черновик «{title}» удалён."
 ARCHIVED_NOTE = "📥 «{title}» в архиве. Вернуть можно в «🏗 Проекты» → «Архив»."
 
 CountFn = Callable[[int, str, float], Awaitable[None]]
@@ -708,7 +711,7 @@ class ProjectDesk:
             if project.brief.not_included:
                 lines.append(
                     "В этот проект не вошло: " + "; ".join(project.brief.not_included) + ". Это отдельные проекты: "
-                    "«🏗 Проекты» → «➕ Новый проект»."
+                    "«🏗 Проекты» → «➕ Новая вещь»."
                 )
             # The picture of the piece, not the album's first page: a page of A4 cannot be read in a chat.
             picture = result.files.get("view_1") or result.files.get("album")
@@ -866,6 +869,9 @@ class ProjectDesk:
                 return
             await self._edit(callback, card_text(project), moves_keyboard(project))
             return
+        if code in (REMOVE, REMOVE_YES):
+            await self._remove(callback, member, project, sure=code == REMOVE_YES)
+            return
         if code in (MORE, LESS):
             if isinstance(callback.message, Message):
                 with contextlib.suppress(TelegramAPIError):
@@ -881,6 +887,24 @@ class ProjectDesk:
             await self._card(member, project, STALE)
             return
         await self._move(callback, member, project, code)
+
+    async def _remove(self, callback: CallbackQuery, member: AssistantMember, project: Project, sure: bool) -> None:
+        """A draft nobody needs goes for good, after one question. What was built is never deleted."""
+        user_id = member.telegram_id
+        self.leave(user_id)
+        back = _button("← Нет, оставить", "o", project.number)
+        if not store.removable(project) or self.pieces.building(project.id) or self.maker.building(project.id):
+            kept = InlineKeyboardMarkup(inline_keyboard=[[_button("← К проекту", "o", project.number)]])
+            await self._edit(callback, STALE, kept)
+        elif not sure:
+            yes = _button("🗑 Да, удалить", REMOVE_YES, project.number)
+            await self._edit(
+                callback, REMOVE_ASK.format(title=project.title), InlineKeyboardMarkup(inline_keyboard=[[yes], [back]])
+            )
+        else:
+            store.remove(self._root, project)
+            text, markup = self.library(member)
+            await self._edit(callback, f"{REMOVED.format(title=project.title)}\n\n{text}", markup)
 
     async def _answer_option(
         self, callback: CallbackQuery, member: AssistantMember, project: Project, args: list[str]

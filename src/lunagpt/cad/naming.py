@@ -17,7 +17,6 @@ _TRANSLIT = {
 }  # fmt: skip
 MAX_SLUG = 40
 _PROJECT_DIR = re.compile(r"^P(\d{3,})-[a-z0-9-]+$")
-_VERSION_DIR = re.compile(r"^v(\d{2,})$")
 
 
 def slug(title: str) -> str:
@@ -45,11 +44,6 @@ def project_number(folder: str) -> int | None:
 
 def version_dir(version: int) -> str:
     return f"v{version:02d}"
-
-
-def version_number(folder: str) -> int | None:
-    found = _VERSION_DIR.match(folder)
-    return int(found.group(1)) if found else None
 
 
 def version_file(project: str, version: int, suffix: str) -> str:

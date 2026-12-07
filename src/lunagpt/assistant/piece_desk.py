@@ -51,6 +51,7 @@ logger = logging.getLogger("lunagpt.assistant.pieces")
 
 PREFIX = "pz"  # "pc" belongs to the people buttons
 LIST = "pj:l:a:0"  # back to the projects list, which project_desk draws
+REMOVE = "pj:del:{number}"  # delete a draft, which project_desk asks about and does
 PROMPT_IDLE_SECONDS = 30 * 60
 PENDING_IDLE_SECONDS = 6 * 60 * 60  # a reading not yet agreed to is forgotten after this
 TAP_REPEAT_SECONDS = 3.0  # the same button pressed again within this is one press
@@ -171,7 +172,10 @@ def question_screen(project: Project, draft: Draft) -> tuple[str, InlineKeyboard
     total = len(kinds.steps(draft))
     lead = f"{kind.icon} {project.title} · {draft.step + 1} из {total}"
     buttons = [_button(label, "a", project.number, draft.step, index) for index, (label, _) in enumerate(asked.options)]
-    rows = [*_rows(buttons, asked.width), [InlineKeyboardButton(text="⏸ Отложить", callback_data=LIST)]]
+    leave = [InlineKeyboardButton(text="⏸ Отложить", callback_data=LIST)]
+    if store.removable(project):  # nothing built yet: a draft started by mistake can go
+        leave.append(InlineKeyboardButton(text="🗑 Удалить", callback_data=REMOVE.format(number=project.number)))
+    rows = [*_rows(buttons, asked.width), leave]
     return f"{lead}\n\n{asked.text}", _keyboard(rows)
 
 
@@ -239,6 +243,9 @@ class PieceDesk:
             self.drop(user_id)
             return False
         return wait is not None
+
+    def building(self, project_id: str) -> bool:
+        return project_id in self._building
 
     def drop(self, user_id: int) -> None:
         """Luna stops waiting for a typed answer; its prompt goes from the chat."""
@@ -564,7 +571,7 @@ class PieceDesk:
                 return
             await remove_menu(callback)
             await self._show_reading(
-                member, reading if isinstance(reading, dict) else None, pending.image, pending.image_type
+                member, reading if isinstance(reading, dict) else None, pending.image, pending.image_type, pending.text
             )
         elif code == "ed":
             await self._edit(user_id, message, pending, rest)
@@ -902,7 +909,12 @@ class PieceDesk:
             return
         if message is not None:
             await self._forget(chat_id, message.message_id)
-        rows = [
+        shown = project.version(version)
+        rows: list[list[InlineKeyboardButton]] = []
+        if project.status != "done" or shown is None or not shown.approved:
+            # Built but not yet agreed to: without this the piece could never reach «Готовые».
+            rows.append([_button("✅ Делаем", "ok", project.number, version)])
+        rows += [
             [_button("📄 Паспорт", "pdf", project.number), _button("📐 Чертежи", "dwg", project.number)],
             [_button(model_files.BUTTON, "3d", project.number), _button("✏️ Изменить", "ch", project.number)],
             [

@@ -573,7 +573,7 @@ async def test_what_is_left_out_is_said_before_building_and_identical_pieces_are
     await w.press(w.photo()[1], "✅ Делаем альбом", shown=None)
     caption, markup = w.photo()
     assert "В этот проект не вошло: верхние шкафы до потолка; столешница" in caption
-    assert "«➕ Новый проект»" in caption
+    assert "«➕ Новая вещь»" in caption
 
     await w.press(await w.more(markup), "🛒 Покупки", shown=None)
     await w.press(w.sent()[1], "👤 В мой личный список")
