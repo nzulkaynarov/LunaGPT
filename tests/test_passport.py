@@ -10,9 +10,10 @@ from lunagpt.cad import buying, passport
 
 
 def view(look: str, size: tuple[float, float], title: str, dims: list[dict[str, Any]]) -> dict[str, Any]:
-    fill = {"color": [0.45, 0.5, 0.3], "outer": [[0, 0], [size[0], 0], [size[0], size[1]], [0, size[1]]], "holes": []}
+    outer: list[list[float]] = [[0, 0], [size[0], 0], [size[0], size[1]], [0, size[1]]]
+    fill = {"color": [0.45, 0.5, 0.3], "outer": outer, "holes": []}
     return {
-        "look": look, "title": title, "size": list(size), "visible": [fill["outer"] + [[0, 0]]], "hidden": [],
+        "look": look, "title": title, "size": list(size), "visible": [[*outer, [0, 0]]], "hidden": [],
         "dims": dims,
         "labels": [], "marks": [{"position": 1, "at": [8, 450]}], "whole": True, "fills": [fill],
     }  # fmt: skip
