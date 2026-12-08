@@ -12,7 +12,8 @@ filled with drawers on ball-bearing slides, or carry a clothes rail under a hat 
 on top.
 """
 
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -406,6 +407,95 @@ def assembly(every: list[Board], height: float, hung: bool = False) -> list[str]
     return steps
 
 
+def placed(every: list[Board], prefix: str, dx: float = 0.0, dy: float = 0.0, dz: float = 0.0) -> list[Board]:
+    """A module's parts where the module stands, named after it, so its doors move on their own."""
+    out = []
+    for board in every:
+        x, y, z = board.at
+        name = f"{prefix} {board.name[:1].lower()}{board.name[1:]}"
+        group = f"{prefix} {board.group[:1].lower()}{board.group[1:]}" if board.group else ""
+        out.append(replace(board, name=name, at=(x + dx, y + dy, z + dz), group=group))
+    return out
+
+
+# Hardware for the shopping list, practice of the trade (skill cabinet-sheet-goods), not a norm.
+CONFIRMATS_BY_JOINT = ((450.0, 2), (800.0, 3))  # up to this length of joint, so many screws; longer: 4
+HINGES_BY_DOOR = ((900.0, 2), (1600.0, 3), (2000.0, 4))  # up to this door height, so many hinges; taller: 5
+BACK_NAIL_STEP_MM = 150.0
+WORKTOP_SCREW_STEP_MM = 300.0  # a screw up through each cabinet top, every this much of a worktop or seat
+# Board names (the last words after a module's title) and the edge they are fixed by: fixed boards are
+# screwed to the uprights at both ends; a loose shelf lies on four pins.
+FIXED_BY_DEPTH = ("дно", "крышка", "полка ниши")
+FIXED_BY_HEIGHT = ("цоколь", "панель ниши")
+
+
+def _base(name: str) -> str:
+    """A part's own name without the module's title before it and without its number: «Комод 1 дно» → «дно»."""
+    words = [word for word in name.lower().split() if not word.isdigit()]
+    for size in (2, 1):
+        if len(words) >= size:
+            tail = " ".join(words[-size:])
+            if tail in FIXED_BY_DEPTH + FIXED_BY_HEIGHT or tail in ("перегородка", "полка"):
+                return tail
+    return " ".join(words)
+
+
+def _by_length(length: float, table: tuple[tuple[float, int], ...], longer: int) -> int:
+    return next((count for limit, count in table if length <= limit), longer)
+
+
+def hardware(every: list[Board], hung: int = 0) -> list[tuple[str, float, str]]:
+    """What to buy besides the boards, counted from the parts themselves: screws for every fixed joint,
+    pins for every loose shelf, hinges by each door's height, a pair of slides of the box's length for
+    every drawer, holders for every rail, nails round every back, screws for worktops and seats, two
+    hangers for every wall cabinet (`hung`). Handles are parts of the model and are listed with them."""
+    confirmats = pins = nails = screws = 0
+    hinges = rails = 0
+    slides: dict[float, int] = {}
+    for board in every:
+        base = _base(board.name)
+        if board.kind == "body" and base in FIXED_BY_DEPTH + ("перегородка",):
+            confirmats += 2 * _by_length(board.size[1], CONFIRMATS_BY_JOINT, 4)
+        elif board.kind == "body" and base in FIXED_BY_HEIGHT:
+            confirmats += 2 * _by_length(board.size[2], CONFIRMATS_BY_JOINT, 4)
+        elif board.kind == "body" and base == "полка":
+            pins += 4
+        elif board.kind == "drawer" and board.name.lower().split()[-3:-2] == ["стенка"]:
+            confirmats += 2 * _by_length(board.size[2], CONFIRMATS_BY_JOINT, 4)  # a box's wall between its sides
+        elif board.kind == "drawer" and board.name.lower().split()[-3:-2] == ["дно"]:
+            slides[board.size[1]] = slides.get(board.size[1], 0) + 1
+        elif board.kind == "door":
+            hinges += _by_length(board.size[2], HINGES_BY_DOOR, 5)
+        elif board.kind == "rail":
+            rails += 2
+        elif board.kind == "back":
+            nails += math.ceil(2 * (board.size[0] + board.size[2]) / BACK_NAIL_STEP_MM)
+        elif board.kind in ("worktop", "seat"):
+            screws += 2 * math.ceil(board.size[0] / WORKTOP_SCREW_STEP_MM)
+    out: list[tuple[str, float, str]] = []
+    if confirmats:
+        out += [("Конфирмат 7×50", confirmats, ""), ("Заглушка для конфирмата", confirmats, "в цвет корпуса")]
+    if pins:
+        out.append(("Полкодержатель", pins, ""))
+    if hinges:
+        out.append(("Петля накладная с ответной планкой", hinges, ""))
+    for length, pairs in sorted(slides.items()):
+        out.append((f"Направляющие шариковые {length:g} мм, пара", pairs, ""))
+    if rails:
+        out.append(("Штангодержатель", rails, ""))
+    if nails:
+        out.append(("Гвоздь или саморез 3×16 для задней стенки", nails, ""))
+    if screws:
+        out.append(("Саморез 4×30 для столешницы", screws, ""))
+    if hung:
+        out.append(("Навес для навесного шкафа", 2 * hung, "с монтажной шиной"))
+    return out
+
+
+def item_lines(bought: list[tuple[str, float, str]]) -> list[str]:
+    return [f"item({name!r}, {quantity:g}" + (f", {note!r})" if note else ")") for name, quantity, note in bought]
+
+
 def shelf_limit(spec: Carcass, holds: Holds | None = None) -> float | None:
     """The longest shelf of this board that sags no more than the norm allows under what it holds:
     a freely lying shelf under an even load, 5·q·L⁴ / (384·E·I) ≤ L/200. Creep is not counted, so the
@@ -621,17 +711,7 @@ def script(spec: Carcass) -> str:
             lines.append("view('back', title='Вид сзади')")
     else:
         lines += ["view('front', title='Вид спереди')", *overall, *inner, *side_view]
-    joints = 2 * (2 + spec.partitions) + (2 if spec.plinth else 0)  # ends of boards that meet an upright
-    lines.append(f"item('Конфирмат 7×50', {joints * 2}, 'оценка')")
-    if spec.shelves:
-        lines.append(f"item('Полкодержатель', {4 * spec.shelves * (spec.partitions + 1)})")
-    if spec.doors:
-        lines.append(f"item('Петля накладная', {2 * spec.doors}, 'число уточнить')")
-    if spec.drawers:
-        pairs = spec.drawers * (spec.partitions + 1)
-        lines.append(f"item('Направляющие шариковые {slide_length(spec):g} мм, пара', {pairs})")
-    if spec.rail:
-        lines.append(f"item('Штангодержатель', {2 * (spec.partitions + 1)})")
+    lines += item_lines(hardware(every))
     lines.append("require('Кромки деталей из плиты облицевать кромкой.')")
     if spec.doors:
         lines.append("require('Зазоры дверей по краям и между собой 2 мм.')")

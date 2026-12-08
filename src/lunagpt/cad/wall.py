@@ -16,7 +16,6 @@ zone; and a piece standing on its own (a chest, a TV stand, a shelf unit), whose
 whose tiers share it, with nothing hung on the wall.
 """
 
-from dataclasses import replace
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -244,17 +243,6 @@ def _box(wall: Wall, tier: Tier, width: float, low: float, high: float, title: s
     )  # fmt: skip
 
 
-def _moved(boards: list[Board], prefix: str, dx: float, dy: float, dz: float) -> list[Board]:
-    """A module's parts where the module stands, named after it, so its doors move on their own."""
-    out = []
-    for board in boards:
-        x, y, z = board.at
-        name = f"{prefix} {board.name[:1].lower()}{board.name[1:]}"
-        group = f"{prefix} {board.group[:1].lower()}{board.group[1:]}" if board.group else ""
-        out.append(replace(board, name=name, at=(x + dx, y + dy, z + dz), group=group))
-    return out
-
-
 def layout(wall: Wall) -> list[tuple[Carcass | None, list[Board]]]:
     """Every part of the wall, grouped by the module it belongs to; the parts of niches, the seat and the
     uprights belong to no module (None)."""
@@ -272,7 +260,7 @@ def layout(wall: Wall) -> list[tuple[Carcass | None, list[Board]]]:
                 title = f"{BOXES[tier.part]} {index + 1}"
                 spec = _module(wall, tier, width, low, high, title)
                 dy = d - wall.upper_depth if tier.part == "wall_cabinet" else 0.0
-                out.append((spec, _moved(carcass.boards(spec), title, x0, dy, low)))
+                out.append((spec, carcass.placed(carcass.boards(spec), title, x0, dy, low)))
                 continue
             if wall.layout == "kitchen" and tier.back == "wall" and not tier.shelves and not tier.hooks:
                 continue  # over the worktop, or a gap for an appliance: the wall itself, nothing to build
@@ -465,12 +453,8 @@ def script(wall: Wall) -> str:
     hide = "['дверь', 'ручка', 'фасад', 'рамка']"
     lines += ["sheet('Общий вид')", "view('front', title='Вид спереди')", *overall, *rights, *side]
     lines += ["sheet('Внутри')", f"view('front', hide={hide}, title='Внутри, двери сняты')"]
-    doors = sum(b.kind == "door" for b in made)
-    if doors:
-        lines.append(f"item('Петля накладная', {2 * doors}, 'число уточнить')")
-    if uppers:
-        lines.append("item('Навес для шкафа или монтажная шина', 1, 'по числу верхних шкафов')")
-    lines.append("item('Конфирмат 7×50', 60, 'оценка')")
+    upper = sum(tier.part == "wall_cabinet" for column in wall.columns for tier in column.tiers)
+    lines += carcass.item_lines(carcass.hardware(made, hung=upper))
     lines.append("require('Кромки деталей из плиты облицевать кромкой.')")
     if wall.layout == "wall":
         lines.append(f"require('Верхние шкафы ставить с зазором {CEILING_GAP_MM:g} мм до потолка.')")

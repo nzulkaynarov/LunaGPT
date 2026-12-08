@@ -27,7 +27,7 @@ import Part
 
 # FreeCAD's Python does not know where Luna's code lives; this file's own place says it.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from lunagpt.cad import fc_drawing  # noqa: E402
+from lunagpt.cad import blocks, fc_drawing  # noqa: E402
 
 # Pairs whose boxes do not meet are skipped, so the kernel is asked only about neighbours; a kitchen of
 # 202 parts must not escape the check, as it did when this was 150.
@@ -202,6 +202,36 @@ def _measure(folder: str, made: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _block(make: Any, scope: dict[str, Any]) -> Any:
+    """A block for the model script: blocks.py plans its parts in its own place; here they are turned
+    about the vertical and moved so the block's overall box starts at `at`. Shows, poses and bought
+    things go through the script's own functions, so a block's parts are like any others."""
+
+    def build(title: str, at: tuple[float, float, float] = (0.0, 0.0, 0.0), turn: float = 0, **options: Any) -> Any:
+        plan = make(str(title), **options)
+        origin = blocks.offset(plan, at, turn)
+        angle = float(int(turn) % 360)
+
+        def placed(shape: Any, *args: Any, **kwargs: Any) -> Any:
+            shape = shape.copy()
+            shape.rotate(App.Vector(0, 0, 0), App.Vector(0, 0, 1), angle)
+            shape.translate(App.Vector(*origin))
+            return scope["show"](shape, *args, **kwargs)
+
+        def posed(
+            name: str, point: Any = (0, 0, 0), axis: Any = (0, 0, 1), degrees: float = 0.0, shift: Any = (0, 0, 0)
+        ) -> None:
+            moved, along, by = blocks.moved(point, origin, turn), blocks.turned(axis, turn), blocks.turned(shift, turn)
+            scope["pose"](name, moved, along, degrees, by)
+
+        inner = {**scope, "show": placed, "pose": posed}
+        exec(compile("\n".join(plan.lines), f"{make.__name__}()", "exec"), inner)  # noqa: S102 - our own plan
+        return blocks.info(plan, origin, turn)
+
+    build.__name__ = make.__name__
+    return build
+
+
 def main() -> None:
     folder = os.environ["CAD_JOB_DIR"]
     doc = App.newDocument("model")
@@ -247,6 +277,8 @@ def main() -> None:
             "detail": drafting.detail, "item": drafting.item, "require": drafting.require, "pose": drafting.pose,
             "__name__": "model",
         }  # fmt: skip
+        scope["cabinet"] = _block(blocks.cabinet, scope)
+        scope["table"] = _block(blocks.table, scope)
         exec(compile(source, "model.py", "exec"), scope)  # noqa: S102 - the model is a script by design
         doc.recompute()
         if not made:

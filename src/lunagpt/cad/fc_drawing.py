@@ -134,7 +134,12 @@ class Drafting:
         labels.append({"at": [float(v) for v in point], "text": str(text)[:60]})
 
     def item(self, name: str, quantity: float = 1, note: str = "") -> None:
-        """Something bought, not made: hinges, screws, legs. It goes into the specification."""
+        """Something bought, not made: hinges, screws, legs. It goes into the specification. The same thing
+        said again (by every cabinet of a kitchen) adds to the count already there."""
+        same = next((i for i in self.items if i["name"] == str(name)[:80] and i["note"] == str(note)[:40]), None)
+        if same is not None:
+            same["quantity"] += quantity
+            return
         if len(self.items) >= MAX_ITEMS:
             raise ValueError(f"too many bought items: at most {MAX_ITEMS}")
         self.items.append({"name": str(name)[:80], "quantity": quantity, "note": str(note)[:40]})
@@ -163,7 +168,9 @@ class Drafting:
         )
 
     def require(self, text: str) -> None:
-        """One line of the technical requirements printed on the first sheet."""
+        """One line of the technical requirements printed on the first sheet; a line said twice is kept once."""
+        if str(text)[:200] in self.requirements:
+            return
         if len(self.requirements) >= MAX_REQUIREMENTS:
             raise ValueError(f"too many requirements: at most {MAX_REQUIREMENTS}")
         self.requirements.append(str(text)[:200])
@@ -261,6 +268,26 @@ def _stem(name: str) -> str:
     return stem.strip() or name
 
 
+SIDE_WORDS = frozenset(
+    [
+        "левая",
+        "правая",
+        "левый",
+        "правый",
+        "левое",
+        "правое",
+        "передняя",
+        "задняя",
+        "передний",
+        "задний",
+        "верхняя",
+        "нижняя",
+        "верхний",
+        "нижний",
+    ]
+)
+
+
 def common_name(names: list[str]) -> str:
     """What to call parts that are the same but were named apart, as «Тумба 1 боковина» and «Тумба 2
     боковина» are: the words all the names share. Parts that share none are listed by their own words."""
@@ -272,7 +299,21 @@ def common_name(names: list[str]) -> str:
     split = [re.findall(r"[^\s,;]+", name) for name in names]
     shared = [word for word in split[0] if not re.search(r"\d", word) and all(word in other for other in split[1:])]
     if shared and len(names) > 1:
-        text = " ".join(shared)
+        # What tells the parts apart after the shared words is kept when every part has it, unless it only
+        # says which side: «Ряд 1 низ 1 дно» and «Ряд 2 низ 1 крышка» are «Ряд низ дно / крышка», never «Ряд
+        # низ», while «Боковина левая» and «правая» are «Боковина», and a door's handle and a drawer's
+        # («Тумба 1 ручка», «Ящики 1 ручка ящика 1») are «Ручка».
+        apart: list[str] = []
+        for words in split:
+            last = max(i for i, w in enumerate(words) if w == shared[-1])
+            kept = [w for w in words[last + 1 :] if w.lower() not in SIDE_WORDS and not re.search(r"\d", w)]
+            if not kept:
+                apart = []
+                break
+            if " ".join(kept) not in apart:
+                apart.append(" ".join(kept))
+        apart = apart if len(apart) > 1 else []
+        text = " ".join(shared) + (" " + " / ".join(apart[:3]) if apart else "")
     else:
         own: list[str] = []
         for words in split:
