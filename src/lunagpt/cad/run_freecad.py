@@ -202,7 +202,7 @@ def _measure(folder: str, made: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _block(make: Any, scope: dict[str, Any]) -> Any:
+def _block(make: Any, scope: dict[str, Any], made: list[dict[str, Any]]) -> Any:
     """A block for the model script: blocks.py plans its parts in its own place; here they are turned
     about the vertical and moved so the block's overall box starts at `at`. Shows, poses and bought
     things go through the script's own functions, so a block's parts are like any others."""
@@ -216,7 +216,11 @@ def _block(make: Any, scope: dict[str, Any]) -> Any:
             shape = shape.copy()
             shape.rotate(App.Vector(0, 0, 0), App.Vector(0, 0, 1), angle)
             shape.translate(App.Vector(*origin))
-            return scope["show"](shape, *args, **kwargs)
+            obj = scope["show"](shape, *args, **kwargs)
+            own = made[-1]["name"].removeprefix(str(title)).strip()
+            if made[-1]["bought"] and own:  # what is bought is listed by what it is, not by its module
+                made[-1]["listed"] = own[:1].upper() + own[1:]
+            return obj
 
         def posed(
             name: str, point: Any = (0, 0, 0), axis: Any = (0, 0, 1), degrees: float = 0.0, shift: Any = (0, 0, 0)
@@ -277,8 +281,8 @@ def main() -> None:
             "detail": drafting.detail, "item": drafting.item, "require": drafting.require, "pose": drafting.pose,
             "__name__": "model",
         }  # fmt: skip
-        scope["cabinet"] = _block(blocks.cabinet, scope)
-        scope["table"] = _block(blocks.table, scope)
+        scope["cabinet"] = _block(blocks.cabinet, scope, made)
+        scope["table"] = _block(blocks.table, scope, made)
         exec(compile(source, "model.py", "exec"), scope)  # noqa: S102 - the model is a script by design
         doc.recompute()
         if not made:

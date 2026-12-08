@@ -356,15 +356,18 @@ def positions(made: list[dict[str, Any]], sizes: list[list[float]]) -> tuple[lis
                 "quantity": 0,
                 "first": len(of_part),
                 "names": [],
+                "listed": [],
                 "faces": faces,
                 "volume": volume,
             }
             lines.append(found)
         found["quantity"] += 1
         found["names"].append(part["name"])
+        # A bought part of a block is listed without its module: «Ручка», not «Тумба ручка».
+        found["listed"].append(part.get("listed") or part["name"])
         of_part.append(found["position"])
     for line in lines:
-        line["name"] = common_name(sorted(set(line["names"]), key=line["names"].index))
+        line["name"] = common_name(sorted(set(line["listed"]), key=line["listed"].index))
     return lines, of_part
 
 
@@ -702,7 +705,7 @@ def build(drafting: Drafting, made: list[dict[str, Any]], true_sizes: list[list[
     if unknown:
         raise ValueError(f"detail: no such parts: {unknown[:5]}")
     for line in lines:
-        for key in ("first", "names", "faces", "volume"):
+        for key in ("first", "names", "listed", "faces", "volume"):
             line.pop(key)
     return {
         "sheets": sheets,

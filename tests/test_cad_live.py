@@ -361,6 +361,8 @@ def test_the_engineers_blocks_come_out_whole_turned_and_with_their_hardware(
     assert drawers and drawers[0].at_mm[1] >= 560  # turned to face +Y: its fronts toward the aisle
     positions = {line["name"] for line in _drawing(runs, "blocks")["specification"]}
     assert {"Ручка", "Верхний шкаф дно / крышка", "Стол ножка", "Стол царга"} <= positions, positions
+    bought = [line["name"] for line in _drawing(runs, "blocks")["specification"] if line["bought"]]
+    assert bought == ["Ручка"], bought  # listed by what they are, not by their cabinets
     items = {item["name"]: item["quantity"] for item in _drawing(runs, "blocks")["items"]}
     assert items["Навес для навесного шкафа"] == 6 and items["Направляющие шариковые 500 мм, пара"] == 9
     assert items["Петля накладная с ответной планкой"] == 12 and items["Уголок-стяжка для царги"] == 4
