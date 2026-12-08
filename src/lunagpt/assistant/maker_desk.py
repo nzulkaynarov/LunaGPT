@@ -67,6 +67,7 @@ CARD_CODES = {"pdf", "dwg", "cut", "3d", "f3"}  # buttons of cards sent before t
 CountFn = Callable[[int, str, float], Awaitable[None]]
 CallerFn = Callable[[list[float]], CallFn]
 MayAskFn = Callable[[AssistantMember], Awaitable[bool]]
+MemberFn = Callable[[int], Awaitable[AssistantMember | None]]  # who a Telegram id is, after a restart
 RunFn = Callable[..., Awaitable[tuple[RunResult, list[bytes]]]]
 
 THINKING = "🤔 Думаю…"
@@ -89,6 +90,8 @@ TELL = "Расскажи, что сделать."
 AWAY = "⚠️ Служба, которая строит модели, сейчас не отвечает. Всё сохранено: нажми «🔁 Ещё раз», когда она вернётся."
 FAILED = "😿 Не получилось: {why}. Всё сохранено, можно попробовать ещё раз или поменять план."
 INTERRUPTED = "⚠️ Работа над «{title}» прервалась: Luna перезапускалась. Всё сохранено, нажми «🔁 Ещё раз»."
+RESUMED = "🔄 Luna перезапускалась, продолжаю с того места, где остановилась.\n\n"
+MAX_RESUMES = 1  # times a build cut off by a restart goes on by itself; cut off again, it is given back
 BUSY = "⏳ «{title}» ещё строится. Пришлю, как будет готово."
 STALE = "Эта кнопка уже не действует. Вот проект сейчас."
 NOT_YOURS = "Этот проект не найден среди твоих."
@@ -671,16 +674,26 @@ class MakerDesk:
 
     # ------------------------------------------------------------------ building
 
-    def _begin(self, member: AssistantMember, project: Project, stage: str, version: int) -> None:
+    def _begin(
+        self, member: AssistantMember, project: Project, stage: str, version: int, resumed: bool = False
+    ) -> None:
+        """Start the engineer's work; `resumed` goes on with work a restart cut off, from its last model."""
         if project.id in self._building:
             return
         self._building.add(project.id)
-        project.job = Job(id="engineer", stage="final" if stage == "final" else "sketch", version=version)
+        if resumed and project.job is not None:
+            project.job.attempt += 1
+            project.job.message = None
+        else:
+            store.drop_progress(self._root, project.id)  # a new build starts from what was agreed
+            project.job = Job(id="engineer", stage="final" if stage == "final" else "sketch", version=version)
         project.failure = ""
         store.save(self._root, project)
-        self._spawn(self._work(member, project.id, stage, version))
+        self._spawn(self._work(member, project.id, stage, version, resumed))
 
-    async def _work(self, member: AssistantMember, project_id: str, stage: str, version: int) -> None:
+    async def _work(
+        self, member: AssistantMember, project_id: str, stage: str, version: int, resumed: bool = False
+    ) -> None:
         user_id = member.telegram_id
         again = _keyboard([[_button("🔁 Ещё раз", "r", 0)], [_list()]])
         try:
@@ -693,9 +706,9 @@ class MakerDesk:
                 await send_long(self._bot, user_id, AWAY, again)
                 return
             if stage == "final":
-                await self._final(member, project, version, again)
+                await self._final(member, project, version, again, resumed)
             else:
-                await self._sketch(member, project, again)
+                await self._sketch(member, project, again, resumed)
         except Exception:  # whatever went wrong, the person hears of it and may try again
             logger.exception("the engineer's work on %s failed", project_id)
             await self._failed(project_id, "что-то пошло не так")
@@ -705,6 +718,7 @@ class MakerDesk:
             self._building.discard(project_id)
 
     async def _failed(self, project_id: str, why: str) -> None:
+        store.drop_progress(self._root, project_id)
         project = store.load(self._root, project_id)
         if project is not None:
             project.job = None
@@ -731,21 +745,37 @@ class MakerDesk:
 
         return {"call": self._caller(costs), "run": run, "probe": probe, "pages": pages}
 
-    async def _sketch(self, member: AssistantMember, project: Project, again: InlineKeyboardMarkup) -> None:
+    def _progress(self, project_id: str) -> Callable[[str, RunResult], None]:
+        """Each model of the build that ran is kept, so a restart goes on from the latest of them."""
+
+        def keep(script: str, result: RunResult) -> None:
+            if result.ok:
+                store.keep_progress(self._root, project_id, script)
+
+        return keep
+
+    async def _status(self, user_id: int, project_id: str, text: str, resumed: bool) -> Message:
+        status = await self._bot.send_message(user_id, (RESUMED if resumed else "") + text)
+        store.note_job_message(self._root, project_id, status.message_id)
+        return status
+
+    async def _sketch(
+        self, member: AssistantMember, project: Project, again: InlineKeyboardMarkup, resumed: bool = False
+    ) -> None:
         user_id = member.telegram_id
         plan = project.contract or {}
         picture = self._picture(project)
         contract = contract_of(plan, *(picture or (None, "image/jpeg")))
-        start = self._start(project)
+        start = store.progress_of(self._root, project.id) or self._start(project)
         costs: list[float] = []
         tools = self._tools(member, project, costs)
         meta = project_llm.metadata(user_id, member.role, project, "maker-sketch")
-        status = await self._bot.send_message(user_id, SKETCHING.format(title=project.title))
+        status = await self._status(user_id, project.id, SKETCHING.format(title=project.title), resumed)
         try:
             async with ChatActionSender.upload_photo(chat_id=user_id, bot=self._bot):
                 outcome = await engineer.design(
                     tools["call"], contract, tools["run"], meta, max_rounds=engineer.SKETCH_ROUNDS, review=False,
-                    start=start,
+                    start=start, on_round=self._progress(project.id),
                 )  # fmt: skip
         finally:
             await self._forget(user_id, status.message_id)
@@ -756,6 +786,7 @@ class MakerDesk:
             await self._failed(project.id, why)
             await send_long(self._bot, user_id, FAILED.format(why=why), again)
             return
+        store.drop_progress(self._root, project.id)
         project = store.load(self._root, project.id) or project
         version = self._keep(project, outcome.script, outcome.result, measured(outcome.result), "sketch")
         project.summary = outcome.summary or plan.get("what", "")
@@ -777,22 +808,27 @@ class MakerDesk:
         await self._show(user_id, project, version, "\n".join(line for line in lines if line is not None), markup)
 
     async def _final(
-        self, member: AssistantMember, project: Project, version: int, again: InlineKeyboardMarkup
+        self,
+        member: AssistantMember,
+        project: Project,
+        version: int,
+        again: InlineKeyboardMarkup,
+        resumed: bool = False,
     ) -> None:
         user_id = member.telegram_id
         plan = project.contract or {}
         picture = self._picture(project)
         contract = contract_of(plan, *(picture or (None, "image/jpeg")))
-        script = store.script_of(self._root, project.id, version) or ""
+        script = store.progress_of(self._root, project.id) or store.script_of(self._root, project.id, version) or ""
         costs: list[float] = []
         tools = self._tools(member, project, costs)
         meta = project_llm.metadata(user_id, member.role, project, "maker-final")
-        status = await self._bot.send_message(user_id, FINISHING.format(title=project.title))
+        status = await self._status(user_id, project.id, FINISHING.format(title=project.title), resumed)
         try:
             async with ChatActionSender.upload_document(chat_id=user_id, bot=self._bot):
                 outcome = await engineer.design(
                     tools["call"], contract, tools["run"], meta, probe=tools["probe"], pages=tools["pages"],
-                    start=script, approved=True,
+                    start=script, approved=True, on_round=self._progress(project.id),
                 )  # fmt: skip
                 result = None
                 if outcome.result is not None and outcome.result.ok:
@@ -810,6 +846,7 @@ class MakerDesk:
             await self._failed(project.id, why)
             await send_long(self._bot, user_id, FAILED.format(why=why), again)
             return
+        store.drop_progress(self._root, project.id)
         project = store.load(self._root, project.id) or project
         number = self._keep(project, outcome.script, result, measured(result), "final")
         chosen = project.version(number)
@@ -915,21 +952,42 @@ class MakerDesk:
         else:
             await send_long(self._bot, chat_id, text, markup)
 
-    async def resume(self) -> int:
-        """After a restart: work that was under way is gone with the process; its person is told so and
-        gets the way to start it again. Returns how many were told."""
-        told = 0
+    async def resume(self, member_of: MemberFn | None = None) -> int:
+        """After a restart: the engineer's work that was under way goes on by itself from the last model it
+        ran. Cut off once more, or with nobody to go on for, it is given back to its person to start again.
+        Returns how many builds there were."""
+        found = 0
         for project in store.projects(self._root):
-            if project.contract is None or project.job is None:
+            job = project.job
+            if project.contract is None or job is None:
                 continue
+            found += 1
+            if job.message is not None:
+                await self._forget(project.owner, job.message)
+            member = await _member(member_of, project.owner) if job.id == "engineer" else None
+            if member is not None and job.attempt <= MAX_RESUMES:
+                logger.info("going on with the %s of %s after a restart", job.stage, project.id)
+                self._begin(member, project, job.stage, job.version, resumed=True)
+                continue
+            store.drop_progress(self._root, project.id)
             project.job = None
             project.failure = "работа прервалась"
             store.save(self._root, project)
             again = _keyboard([[_button("🔁 Ещё раз", "r", project.number)], [_list()]])
             with contextlib.suppress(TelegramAPIError):
                 await send_long(self._bot, project.owner, INTERRUPTED.format(title=project.title), again)
-            told += 1
-        return told
+        return found
+
+
+async def _member(member_of: MemberFn | None, telegram_id: int) -> AssistantMember | None:
+    """Who a build goes on for after a restart; None when that cannot be told, and the build is given back."""
+    if member_of is None:
+        return None
+    try:
+        return await member_of(telegram_id)
+    except Exception:  # the database may not be up yet; the person can start it again
+        logger.warning("could not find who %s is after a restart", telegram_id, exc_info=True)
+        return None
 
 
 async def _drop_buttons(callback: CallbackQuery, added: str = "") -> None:
