@@ -551,6 +551,12 @@ async def test_a_photo_that_cannot_be_read_says_so_and_one_of_no_boxes_goes_to_t
     opening = w.planner_saw[-1][1]["content"][1]["text"]
     assert "хочу такой" in opening and "письменный стол" in opening  # the words and what was seen go along
     assert store.projects(w.root) == []  # nothing is kept from a photo that was not agreed on
+    # A clothes rack on a steel frame looked like open shelves to the reader and got boxes of boards with
+    # no frame and no rail (2026-12-09). Not of boards only: the engineer takes it.
+    w.reading = {**READING, "boards_only": False, "what": "стеллаж-гардероб на металлическом каркасе"}
+    await w.desk.pieces._ask_photo(OWNER)
+    assert await w.desk.on_input(member(), "хочу такой", b"jpeg", "image/jpeg")
+    assert "стеллаж-гардероб на металлическом каркасе" in w.planner_saw[-1][1]["content"][1]["text"]
 
 
 def test_books_on_a_bookcase_from_a_photo_get_a_partition_that_lighter_things_do_not_need() -> None:
@@ -584,6 +590,17 @@ def test_books_on_a_bookcase_from_a_photo_get_a_partition_that_lighter_things_do
     assert "В «Стеллаж 1» поставила перегородку, которой нет на фото: полка 768 мм под «книги» прогнулась бы" in (
         " ".join(notes)
     )
+    assert len(notes) == len(set(notes))  # a module's advice once, though several of its parts repeat it
+    shelves = kinds.start("photo-rack")
+    shelves.reading = {**reading, "columns": [{"width_share": 1, "tiers": [
+        {"part": "open_shelves", "height_share": 0.3, "shelves": 1},
+        {"part": "open_shelves", "height_share": 0.3, "shelves": 1},
+        {"part": "open_shelves", "height_share": 0.4, "shelves": 1},
+    ]}]}  # fmt: skip
+    for value in ("600", "1200", "250", "books"):
+        kinds.answer(shelves, value)
+    notes = piece_desk.PieceDesk._made(shelves)[2]
+    assert notes and len(notes) == len(set(notes))  # three tiers alike said the same twice (2026-12-09)
     plain = kinds.start("photo-chest")
     plain.reading = {**reading, "columns": [{"tiers": [{"part": "drawers", "drawers": 4}]}]}
     assert kinds.steps(plain) == ("width", "height", "depth")  # nothing lies on drawers: not asked

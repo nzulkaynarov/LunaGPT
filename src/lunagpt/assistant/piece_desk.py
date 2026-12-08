@@ -811,7 +811,9 @@ class PieceDesk:
             except (KeyError, ValueError) as exc:
                 raise ValueError(f"Под эти размеры собрать не получается: {why(exc)}. Проверь размеры.") from exc
             steps = carcass.assembly(wall.boards(built), built.height, wall.hung(built))
-            return wall.script(built), wall.facts(built), [note.text for note in wall.advice(built)], steps
+            # one module's advice is said once, not once for every part of the wall that repeats it
+            notes = list(dict.fromkeys(note.text for note in wall.advice(built)))
+            return wall.script(built), wall.facts(built), notes, steps
         spec = kinds.piece(draft)
         steps = carcass.assembly(carcass.boards(spec), spec.height)
         return carcass.script(spec), carcass.facts(spec), [note.text for note in carcass.advice(spec)], steps
