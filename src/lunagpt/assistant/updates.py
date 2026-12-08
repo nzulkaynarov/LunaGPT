@@ -27,25 +27,36 @@ RESTARTED = "🐾 Готово, я перезапустилась! Меню вн
 NEWS_LINE = re.compile(r"^- (\d{1,2} \S+ \d{4}): (.+)$", re.MULTILINE)
 
 
-def newest_news() -> list[str]:
-    """The "Что нового" lines with the newest date: what a person gets to hear about."""
-    text = "\n\n".join(body for name, body in about._sections() if name == "all")
+MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
+          "ноября", "декабря")  # fmt: skip
+
+
+def _day(date: str) -> tuple[int, int, int]:
+    day, month, year = date.split()
+    return int(year), MONTHS.index(month) + 1 if month in MONTHS else 0, int(day)
+
+
+def newest_news(role: str = "adult") -> list[str]:
+    """The "Что нового" lines with the newest date among the parts of about.md this role reads: what a
+    person gets to hear about. A feature only adults have is news for adults, not for the children."""
+    allowed = about.SECTIONS_BY_ROLE.get(role, about.SECTIONS_BY_ROLE["guest"])
+    text = "\n\n".join(body for name, body in about._sections() if name in allowed and name != "guest")
     found = NEWS_LINE.findall(text)
     if not found:
         return []
-    newest = found[0][0]
+    newest = max((date for date, _ in found), key=_day)
     return [line for date, line in found if date == newest][:MAX_NEWS_LINES]
 
 
 def version(role: str, layout: list[list[str]]) -> str:
     """Changes when this role's menu or the newest news change."""
-    seen = repr(layout) + ("\n".join(newest_news()) if role != "guest" else "")
+    seen = repr(layout) + ("\n".join(newest_news(role)) if role != "guest" else "")
     return hashlib.sha256(seen.encode()).hexdigest()[:16]
 
 
 def notice(role: str, rng: random.Random | None = None) -> str:
     phrase = (rng or random.Random()).choice(PHRASES)
-    news = newest_news() if role != "guest" else []  # the news name family features
+    news = newest_news(role) if role != "guest" else []  # the news name family features
     return phrase + ("\n\nЧто нового:\n" + "\n".join(f"• {line}" for line in news) if news else "")
 
 
