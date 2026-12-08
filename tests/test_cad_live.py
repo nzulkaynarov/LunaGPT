@@ -99,6 +99,19 @@ RUNS["hall"] = wall.script(
 RUNS["from_sizes"] = carcass.script(
     Carcass(title="Тумба", width=800, height=850, depth=500, shelves=1, doors=2, plinth=100, holds="dishes")
 )
+# The engineer's blocks: a galley of two rows facing each other, wall cabinets over the first, and a table.
+RUNS["blocks"] = """
+x = 0
+for n in range(3):
+    base = cabinet(f"Тумба {n + 1}", at=(x, 1800, 0), width=600, height=720, depth=560, shelves=1, doors=1, plinth=100)
+    cabinet(f"Верхний шкаф {n + 1}", at=(x, base["box_max"][1] - 362, 1400), width=600, height=700, depth=320,
+            shelves=2, doors=1, hung=True)
+    row = cabinet(f"Ящики {n + 1}", at=(x, 0, 0), turn=180, width=600, height=820, depth=560, drawers=3,
+                  plinth=100, worktop=38)
+    x = base["box_max"][0]
+desk = table("Стол", at=(2000, 700, 0), width=1200, depth=600, height=750, rail_z=150)
+print(desk)
+"""
 # A cabinet whose door hides what is inside: two sides named apart, two shelves, one of them drilled.
 RUNS = {
     case: script.replace(
@@ -332,3 +345,25 @@ def test_a_wall_of_furniture_comes_out_whole_with_every_part_findable(runs: dict
     assert not (root / result.folder / "show_error.txt").exists()
     names = {line["name"] for line in _drawing(runs, "hall")["specification"]}
     assert {"Сиденье", "Рейка", "Крючок", "Стойка"} <= names
+
+
+def test_the_engineers_blocks_come_out_whole_turned_and_with_their_hardware(
+    runs: dict[str, tuple[RunResult, Path]],
+) -> None:
+    result, root = runs["blocks"]
+    assert result.ok, result.error
+    assert result.intersections == [] and result.floating == [] and all(part.valid for part in result.parts)
+    names = {part.name for part in result.parts}
+    assert {"Тумба 1 полка 1", "Тумба 3 задняя стенка", "Верхний шкаф 2 полка 2", "Ящики 1 фасад ящика 3"} <= names
+    assert {"Стол ножка 4", "Стол нижняя царга левая", "Стол столешница"} <= names
+    assert result.overall_mm["x"] == 3200.0 and result.overall_mm["z"] == 2100.0
+    drawers = [part for part in result.parts if part.name == "Ящики 2 фасад ящика 1"]
+    assert drawers and drawers[0].at_mm[1] >= 560  # turned to face +Y: its fronts toward the aisle
+    positions = {line["name"] for line in _drawing(runs, "blocks")["specification"]}
+    assert {"Ручка", "Верхний шкаф дно / крышка", "Стол ножка", "Стол царга"} <= positions, positions
+    items = {item["name"]: item["quantity"] for item in _drawing(runs, "blocks")["items"]}
+    assert items["Навес для навесного шкафа"] == 6 and items["Направляющие шариковые 500 мм, пара"] == 9
+    assert items["Петля накладная с ответной планкой"] == 12 and items["Уголок-стяжка для царги"] == 4
+    assert not (root / result.folder / "show_error.txt").exists()
+    poses = json.loads((root / result.folder / "build.json").read_text(encoding="utf-8"))["poses"]
+    assert any(pose["name"] == "Ящики 1 фасад ящика 3" and pose["shift"][1] > 0 for pose in poses)  # pulled to +Y
