@@ -501,6 +501,11 @@ class LunaBot:
             return
         await self._chat(member, text, speak=spoken_note is not None, message_id=message.message_id)
 
+    async def member(self, telegram_id: int) -> AssistantMember | None:
+        """A member of the family by their Telegram id; None for someone who is not one."""
+        async with self._sessions() as db:
+            return await access.get_member(db, telegram_id)
+
     async def _count(self, member_id: int, feature: str, cost: float = 0.0) -> None:
         await usage.record(self._sessions, member_id, feature, self._today(), cost)
 

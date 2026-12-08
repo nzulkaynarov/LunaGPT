@@ -44,7 +44,7 @@ from lunagpt.assistant.project_llm import CallFn
 from lunagpt.assistant.telegram import edit_screen, remove_menu, send_long, send_prompt
 from lunagpt.cad import carcass, jobs, kinds, naming, photo, runner, store, wall
 from lunagpt.cad.kinds import Draft
-from lunagpt.cad.store import Project
+from lunagpt.cad.store import Job, Project
 from lunagpt.cad.wall import Wall
 from lunagpt.models import AssistantMember
 
@@ -65,6 +65,9 @@ BUILDING = "🛠 Собираю «{title}». Обычно это 15–30 сек�
 TYPE_SIZE = "✍️ Напиши размер в миллиметрах ответом на это сообщение, например 900."
 AWAY = "⚠️ Служба, которая строит вещи, сейчас не отвечает. Ответы сохранены: нажми «🔁 Собрать», когда она вернётся."
 FAILED = "😿 Собрать не получилось: {why}. Ответы сохранены."
+INTERRUPTED = "⚠️ Сборка «{title}» прервалась: Luna перезапускалась. Ответы сохранены, нажми «🔁 Собрать»."
+RESUMED = "🔄 Luna перезапускалась, собираю заново.\n\n"
+MAX_RESUMES = 1  # times a build cut off by a restart starts again by itself
 ASK_BUILD = "Собираем так?"
 CHANGE = "✏️ Что поменять в «{title}»?"
 COPIED = "🧬 «{title}» — новый проект на основе «{source}». Что поменяем?"
@@ -678,25 +681,61 @@ class PieceDesk:
 
     # ------------------------------------------------------------------ building
 
-    def _start_build(self, member: AssistantMember, project: Project) -> None:
+    def _start_build(self, member: AssistantMember, project: Project, resumed: bool = False) -> None:
         if project.id in self._building:
             return  # it is being built: a second tap waits for the first
         self._building.add(project.id)
-        self._spawn(self._build(member, project.number, project.id))
+        # Kept on disk while it is under way: a deploy waits for it, and a restart starts it again.
+        attempt = project.job.attempt + 1 if resumed and project.job is not None else 1
+        project.job = Job(id="piece", stage="sketch", version=0, attempt=attempt)
+        store.save(self._root, project, touch=False)
+        self._spawn(self._build(member, project.number, project.id, resumed))
 
-    async def _build(self, member: AssistantMember, number: int, project_id: str) -> None:
+    async def _build(self, member: AssistantMember, number: int, project_id: str, resumed: bool = False) -> None:
         user_id = member.telegram_id
         again = _keyboard([[_button("🔁 Собрать", "b", number)], [_list()]])
         try:
-            await self._build_now(member, number)
+            await self._build_now(member, number, resumed)
         except Exception:  # whatever went wrong, the person hears of it and may try again
             logger.exception("building piece %s failed", project_id)
             with contextlib.suppress(TelegramAPIError):
                 await send_long(self._bot, user_id, FAILED.format(why="что-то пошло не так"), again)
         finally:
             self._building.discard(project_id)
+            project = store.load(self._root, project_id)
+            if project is not None and project.job is not None and project.job.id == "piece":
+                project.job = None
+                store.save(self._root, project, touch=False)
 
-    async def _build_now(self, member: AssistantMember, number: int) -> None:
+    async def resume(self, member_of: Callable[[int], Awaitable[AssistantMember | None]] | None = None) -> int:
+        """After a restart: a piece that was being built is built again, once; it takes seconds and asks no
+        model. Returns how many there were."""
+        found = 0
+        for project in store.projects(self._root):
+            job = project.job
+            if project.piece is None or job is None or job.id != "piece":
+                continue
+            found += 1
+            if job.message is not None:
+                await self._forget(project.owner, job.message)
+            member = None
+            if member_of is not None and job.attempt <= MAX_RESUMES:
+                try:
+                    member = await member_of(project.owner)
+                except Exception:  # the database may not be up yet; the person can start it again
+                    logger.warning("could not find who %s is after a restart", project.owner, exc_info=True)
+            if member is not None:
+                logger.info("building %s again after a restart", project.id)
+                self._start_build(member, project, resumed=True)
+                continue
+            project.job = None
+            store.save(self._root, project, touch=False)
+            again = _keyboard([[_button("🔁 Собрать", "b", project.number)], [_list()]])
+            with contextlib.suppress(TelegramAPIError):
+                await send_long(self._bot, project.owner, INTERRUPTED.format(title=project.title), again)
+        return found
+
+    async def _build_now(self, member: AssistantMember, number: int, resumed: bool = False) -> None:
         user_id = member.telegram_id
         project = self._mine(member, number)
         if project is None or project.piece is None:
@@ -713,7 +752,9 @@ class PieceDesk:
         if not jobs.worker_alive(self._root):
             await send_long(self._bot, user_id, AWAY, again)
             return
-        status = await self._bot.send_message(user_id, BUILDING.format(title=project.title))
+        building = (RESUMED if resumed else "") + BUILDING.format(title=project.title)
+        status = await self._bot.send_message(user_id, building)
+        store.note_job_message(self._root, project.id, status.message_id)
         try:
             async with ChatActionSender.upload_photo(chat_id=user_id, bot=self._bot):
                 result, _ = await runner.run_script(
@@ -740,6 +781,7 @@ class PieceDesk:
         project.brief.warnings = notes
         project.status = "brief"
         project.piece = draft.dump()
+        project.job = None
         store.save(self._root, project)
         picture = self._file(project, version.number, "show.png")
         markup = _keyboard(

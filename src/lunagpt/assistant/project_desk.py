@@ -314,14 +314,14 @@ class ProjectDesk:
             return True
         return False
 
-    async def resume(self) -> int:
-        """After a restart: projects of the first way go on with the engineer, and the engineer's work
-        that was under way is given back to its person to start again. Returns how many were told."""
+    async def resume(self, member_of: maker_desk.MemberFn | None = None) -> int:
+        """After a restart: projects of the first way go on with the engineer, and builds a restart cut
+        off go on by themselves (`member_of` says whom for). Returns how many builds there were."""
         if not self.installed:
             return 0
         for project in store.projects(self._root):
             maker_desk.adopt(self._root, project)
-        return await self.maker.resume()
+        return await self.maker.resume(member_of) + await self.pieces.resume(member_of)
 
     # ------------------------------------------------------------------ buttons
 

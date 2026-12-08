@@ -525,7 +525,7 @@ async def design(
     skills: tuple[Skill, ...] | None = None,
     max_rounds: int = MAX_ROUNDS,
     max_reviews: int = MAX_REVIEWS,
-    on_round: Callable[[int, RunResult], None] | None = None,
+    on_round: Callable[[str, RunResult], None] | None = None,
     probe: ProbeFn | None = None,
     pages: PagesFn | None = None,
     review: bool = True,
@@ -586,7 +586,7 @@ async def design(
                 script = str(args.get("script") or "")
                 result, looks = await run(script)
                 if on_round is not None:
-                    on_round(outcome.rounds, result)
+                    on_round(script, result)
                 if result.ok:
                     outcome.script, outcome.result, outcome.looks = script, result, looks
                     reply, pictures = facts(result), looks

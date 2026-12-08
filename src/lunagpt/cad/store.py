@@ -22,6 +22,7 @@ SEED_FILE = "seed.py"  # in a project made from another: the model it starts fro
 LEGACY_RESULT = "result.json"
 DRAFT_FILE = "draft.json"  # in a version of a piece built from sizes: the answers it was built from
 PLAN_FILE = "plan.json"  # in a version the engineer built: the plan it was built from
+PROGRESS_FILE = "progress.py"  # in a project being built: the last model of the build that ran, to go on from
 
 
 Status = Literal["talk", "brief", "sketch", "done", "built"]
@@ -75,10 +76,11 @@ class BasedOn(BaseModel):
 class Job(BaseModel):
     """A build that is under way: Luna watches for its result, also after a restart."""
 
-    id: str
+    id: str  # "engineer" for the engineer's work, "piece" for a piece built from sizes
     stage: Literal["sketch", "final"]
     version: int
-    attempt: int = 1
+    attempt: int = 1  # how many times it was started: once more after a restart cut it off
+    message: int | None = None  # the "building" message in the person's chat, gone once the build ends
     submitted: float = Field(default_factory=time.time)
     change: str = ""  # what the person asked to change, when this build is an edit
     restore: bool = False  # an earlier version built again as the newest: its own sizes become the project's
@@ -298,6 +300,33 @@ def seed_of(root: Path, project_id: str) -> str | None:
         return (project_dir(root, project_id) / SEED_FILE).read_text(encoding="utf-8")
     except OSError:
         return None
+
+
+def keep_progress(root: Path, project_id: str, script: str) -> None:
+    """The last model of a build under way that ran: a build cut off by a restart goes on from it."""
+    path = project_dir(root, project_id) / PROGRESS_FILE
+    tmp = path.with_name(f".{PROGRESS_FILE}.tmp")
+    tmp.write_text(script, encoding="utf-8")
+    tmp.replace(path)
+
+
+def progress_of(root: Path, project_id: str) -> str | None:
+    try:
+        return (project_dir(root, project_id) / PROGRESS_FILE).read_text(encoding="utf-8") or None
+    except OSError:
+        return None
+
+
+def drop_progress(root: Path, project_id: str) -> None:
+    (project_dir(root, project_id) / PROGRESS_FILE).unlink(missing_ok=True)
+
+
+def note_job_message(root: Path, project_id: str, message_id: int) -> None:
+    """The "building" message of the build under way, so a restart can take it from the chat."""
+    project = load(root, project_id)
+    if project is not None and project.job is not None:
+        project.job.message = message_id
+        save(root, project, touch=False)
 
 
 def built_versions(project: Project) -> list[Version]:

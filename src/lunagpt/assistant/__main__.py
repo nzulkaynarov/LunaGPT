@@ -45,9 +45,9 @@ async def main() -> None:
     )
     dispatcher = Dispatcher()
     dispatcher.include_router(build_router(luna))
-    resumed = await luna.projects.resume()  # builds that were under way when Luna last stopped
+    resumed = await luna.projects.resume(luna.member)  # builds that were under way when Luna last stopped
     if resumed:
-        logger.info("watching %d project builds again", resumed)
+        logger.info("%d project builds were under way when Luna stopped", resumed)
     logger.info("Luna AI Assistant started as @%s", me.username)
     await asyncio.gather(
         dispatcher.start_polling(

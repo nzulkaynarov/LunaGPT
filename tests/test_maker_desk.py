@@ -61,6 +61,7 @@ class World:
         self.planner_saw: list[Any] = []
         self.engineer_saw: list[Any] = []
         self.runs: list[str] = []
+        self.progress_at_finish: list[str] = []
         self.count = AsyncMock()
         self.desk = ProjectDesk(
             self.bot, root, call=self._model, count=self.count, may_ask=AsyncMock(return_value=True)
@@ -86,6 +87,7 @@ class World:
         ran = sum(m.get("role") == "tool" and "overall_mm" in str(m.get("content")) for m in messages)
         if not ran:
             return call("run_model", {"script": f"show(stol_{self.engineer_calls})"})
+        self.progress_at_finish = [path.read_text() for path in self.root.glob(f"*/{store.PROGRESS_FILE}")]
         return call("finish", FINISH)
 
     async def _run(self, root: Path, script: str, **told: Any) -> tuple[RunResult, list[bytes]]:
@@ -342,6 +344,62 @@ async def test_work_cut_off_by_a_restart_is_told_with_a_way_to_start_again(world
     assert w.project().job is None and w.project().failure
     await w.press(again, "🔁 Ещё раз")
     assert w.photo()[0].startswith("📐 Эскиз") and w.project().failure == ""
+
+
+def cut_off(w: World, stage: str, version: int, progress: str | None, attempt: int = 1) -> None:
+    """What a restart leaves on disk: the build under way, its message in the chat, its last model."""
+    project = w.project()
+    project.job = store.Job(id="engineer", stage=stage, version=version, attempt=attempt, message=321)  # type: ignore[arg-type]
+    store.save(w.root, project)
+    if progress is not None:
+        store.keep_progress(w.root, project.id, progress)
+
+
+async def test_a_sketch_cut_off_by_a_restart_goes_on_by_itself_from_the_last_model_it_ran(world: World) -> None:
+    w = world
+    await to_plan(w)
+    cut_off(w, "sketch", 0, "show(stol_before_the_restart)")
+    assert await w.desk.resume(AsyncMock(return_value=member())) == 1
+    await w.settle()
+    w.bot.delete_message.assert_any_await(OWNER, 321)  # the old "building" message goes from the chat
+    status = [c.args[1] for c in w.bot.send_message.call_args_list if c.args[1].startswith(maker_desk.RESUMED)]
+    assert status and maker_desk.SKETCHING.format(title="Письменный стол") in status[0]
+    began = json.dumps(w.engineer_saw[0][1]["content"], ensure_ascii=False)
+    assert "show(stol_before_the_restart)" in began and "Вот скрипт прошлой версии" in began
+    caption, _ = w.photo()
+    project = w.project()
+    assert caption.startswith("📐 Эскиз «Письменный стол», версия 1") and project.job is None and not project.failure
+    assert w.progress_at_finish == ["show(stol_1)"]  # each model that ran was kept while the work went on
+    assert store.progress_of(w.root, project.id) is None  # and is gone once the sketch is a version
+
+
+async def test_a_final_cut_off_by_a_restart_goes_on_from_its_last_model(world: World) -> None:
+    w = world
+    plan = await to_plan(w)
+    await w.press(plan, "✅ Делаем")
+    cut_off(w, "final", 1, "show(stol_final_half_done)")
+    assert await w.desk.resume(AsyncMock(return_value=member())) == 1
+    await w.settle()
+    began = json.dumps(w.engineer_saw[-2][1]["content"], ensure_ascii=False)
+    assert "show(stol_final_half_done)" in began and "Человек одобрил эскиз" in began
+    caption, done = w.photo()
+    assert caption.startswith("✅ «Письменный стол» готов") and "📄 Паспорт" in titles(done)
+    assert w.project().status == "done" and w.project().job is None
+
+
+async def test_a_build_cut_off_twice_or_without_its_person_is_given_back(world: World) -> None:
+    w = world
+    await to_plan(w)
+    cut_off(w, "sketch", 0, "show(stol_x)", attempt=2)  # it already went on once after a restart
+    assert await w.desk.resume(AsyncMock(return_value=member())) == 1
+    text, again = last_sent(w.bot)
+    assert text == maker_desk.INTERRUPTED.format(title="Письменный стол") and "🔁 Ещё раз" in titles(again)
+    assert w.engineer_calls == 0 and w.project().job is None and store.progress_of(w.root, w.project().id) is None
+    cut_off(w, "sketch", 0, None)
+    assert await w.desk.resume(AsyncMock(side_effect=OSError("database is not up"))) == 1
+    assert last_sent(w.bot)[0] == maker_desk.INTERRUPTED.format(title="Письменный стол") and w.engineer_calls == 0
+    await w.press(again, "🔁 Ещё раз")  # pressed, it starts from what was agreed, not from a model cut off
+    assert w.photo()[0].startswith("📐 Эскиз") and "Вот скрипт" not in json.dumps(w.engineer_saw[0], ensure_ascii=False)
 
 
 async def test_a_checker_that_does_not_confirm_everything_is_said_plainly(world: World) -> None:

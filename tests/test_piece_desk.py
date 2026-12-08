@@ -304,6 +304,26 @@ async def test_answers_are_kept_when_the_worker_is_away_or_the_sizes_cannot_be_b
     assert "😿 Ящики выходят слишком низкими" in text and "🗂 Внутри" in titles(markup)
 
 
+async def test_a_piece_cut_off_by_a_restart_is_built_again_by_itself(world: World) -> None:
+    w = world
+    await walk(w, "📺 Тумба", "1200", "500", "400", "1", "1", "2", "Белый", "Как корпус")
+    assert len(w.built) == 1 and w.project().job is None  # the mark of a build under way goes once it is done
+    project = w.project()
+    project.job = store.Job(id="piece", stage="sketch", version=0, message=321)
+    store.save(w.root, project)
+    assert await w.desk.resume(AsyncMock(return_value=member())) == 1
+    await w.settle()
+    w.bot.delete_message.assert_any_await(OWNER, 321)
+    assert len(w.built) == 2 and w.project().job is None and len(w.project().versions) == 2
+    project = w.project()
+    project.job = store.Job(id="piece", stage="sketch", version=0, attempt=2)  # cut off once more
+    store.save(w.root, project)
+    assert await w.desk.resume(AsyncMock(return_value=member())) == 1
+    text, again = last_sent(w.bot)
+    assert text == piece_desk.INTERRUPTED.format(title=project.title) and "🔁 Собрать" in titles(again)
+    assert len(w.built) == 2 and w.project().job is None
+
+
 async def test_a_build_that_fails_says_so_with_a_way_on(world: World) -> None:
     w = world
     w.fail = True
