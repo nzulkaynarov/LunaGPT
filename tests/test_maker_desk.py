@@ -515,3 +515,17 @@ def test_steps_written_in_a_row_are_taken_apart_and_plain_lines_are_left_alone()
     lines = "1. Пилим.\n\n2. Клеим 2 бруска по 1. 5 м.\nДай высохнуть."
     assert maker_desk.steps_of(lines) == ["1. Пилим.", "2. Клеим 2 бруска по 1. 5 м.", "Дай высохнуть."]
     assert maker_desk.steps_of("") == []
+
+
+def test_the_planner_is_told_that_only_its_points_get_built_and_checked() -> None:
+    """A galley's plan promised «ящики и дверцы вперемешку» in a warning; the engineer built twenty identical
+    door cabinets and the checker, who reads only the points, passed them (2026-12-08)."""
+    rules = (
+        "Чего нет в points, того в модели не будет",
+        "модуль под мойку и под плиту",
+        "Не обещай в warnings",
+        "Части плана не занимают одно место",
+        "антресоль над высоким шкафом начинается выше его верха",
+    )
+    for rule in rules:
+        assert rule in maker_desk.PLANNER_PROMPT

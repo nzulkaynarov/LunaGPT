@@ -460,3 +460,9 @@ async def test_only_the_latest_run_stays_in_the_conversation() -> None:
     assert "111.0" not in after and after.count("data:image/png;base64") == 3  # only the second run's pictures
     assert after.count(engineer.OUTDATED) == 3  # the first run's measurements, pictures and sheets
     assert "400.0" in after
+
+
+def test_what_the_engineer_writes_for_the_person_is_in_lunas_voice_without_coordinates() -> None:
+    """A sketch came back with «Я сделал» and «у стены y=0» (2026-12-08): the person reads it as Luna."""
+    for rule in ("о себе в женском роде", "Координат и осей там нет", "«у ближней стены»"):
+        assert rule in engineer.ENGINEER_PROMPT
