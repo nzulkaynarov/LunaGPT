@@ -90,6 +90,9 @@ def test_a_reading_becomes_a_wall_fitted_to_the_place() -> None:
         photo.wall_of({**READING, "is_furniture": False}, 2400, 2700, 450)
     with pytest.raises(ValueError):
         photo.wall_of({**READING, "columns": []}, 2400, 2700, 450)
+    with pytest.raises(ValueError, match="not furniture"):  # a frame of posts goes to the engineer
+        photo.wall_of({**READING, "boards_only": False}, 2400, 2700, 450)
+    assert photo.wall_of({**READING, "boards_only": True}, 2400, 2700, 450).width == 2400
 
 
 def test_a_models_answer_is_read_whether_its_arguments_are_text_or_not() -> None:

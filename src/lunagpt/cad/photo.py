@@ -25,6 +25,11 @@ SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "is_furniture": {"type": "boolean", "description": "На фото корпусная мебель, которую можно повторить"},
+        "boards_only": {
+            "type": "boolean",
+            "description": "Вещь целиком из плит: боковины и стойки — сплошные плиты. false, если есть каркас из "
+            "металла или бруса, тонкие стойки, ножки, открытая штанга без шкафа",
+        },
         "what": {"type": "string", "description": "Что это, по-русски, 2-5 слов: «прихожая со скамьёй»"},
         "layout": {
             "type": "string",
@@ -107,7 +112,8 @@ PROMPT = (
     "Открытая дверь — всё равно шкаф с дверями: посчитай и её, а что видно внутри (штанга, полки) — "
     "это его содержимое, не открытые полки. Крючки считай только там, где они висят: полка с крючками над "
     "скамьёй — это одна зона, не повторяй её крючки в каждой зоне. Скажи, что это: стена до потолка, кухня "
-    "или отдельная вещь (layout). Стол, стул, кровать, диван — не корпусная мебель. "
+    "или отдельная вещь (layout). Стол, стул, кровать, диван — не корпусная мебель. Стеллаж или вешалка на "
+    "каркасе из металлических или деревянных стоек — тоже не из плит: boards_only=false. "
     "Размеров на фото нет: давай доли. Верни ответ вызовом reading."
 )
 PARTS: dict[str, Part] = {
@@ -189,6 +195,8 @@ def wall_of(reading: dict[str, Any], width: float, height: float, depth: float) 
     photo is not of furniture this can build, or the sizes cannot hold it."""
     if not isinstance(reading, dict) or not reading.get("is_furniture", True):
         raise ValueError("not furniture")
+    if reading.get("boards_only") is False:  # a frame of posts: the boxes of boards here would not be it
+        raise ValueError("not furniture of boards")
     layout, _ = layout_of(reading)
     bench = layout == "wall" and bool(reading.get("bench_seat"))
     columns = []
