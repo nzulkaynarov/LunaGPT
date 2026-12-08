@@ -419,20 +419,23 @@ async def test_a_wish_in_the_ordinary_chat_becomes_a_project_with_its_photo(worl
     assert project.title == "Письменный стол" and project.photos and project.contract == {}
 
 
-def test_the_section_is_on_the_owners_menu_only_while_it_is_being_tried() -> None:
+def test_the_section_is_on_every_adults_menu_and_no_one_elses() -> None:
     from lunagpt.assistant import about, menu
     from lunagpt.assistant.bot import LunaBot
 
-    assert project_desk.PROJECT_ROLES == ("owner",)
-    assert project_desk.BTN_PROJECTS in [b for row in menu.menu_layout("owner") for b in row]
-    for role in ("adult", "kid", "guest"):
+    assert project_desk.PROJECT_ROLES == ("owner", "adult")
+    for role in ("owner", "adult"):
+        assert project_desk.BTN_PROJECTS in [b for row in menu.menu_layout(role) for b in row], role
+        assert "хочу такой шкаф" in menu.help_text(role) and "видишь только ты" in menu.help_text(role)
+        assert "«🏗 Проекты» — я инженер-конструктор" in about.about_luna(role, None), role
+        assert LunaBot._callback_allowed(role, project_desk.PREFIX), role
+    for role in ("kid", "guest"):
         assert project_desk.BTN_PROJECTS not in [b for row in menu.menu_layout(role) for b in row]
         assert project_desk.BTN_PROJECTS not in menu.help_text(role)
         assert project_desk.BTN_PROJECTS not in about.about_luna(role, None)  # Luna does not promise it to them
         assert not LunaBot._callback_allowed(role, project_desk.PREFIX)  # nor does a forwarded button work
-    assert LunaBot._callback_allowed("owner", project_desk.PREFIX)
-    assert "хочу такой шкаф" in menu.help_text("owner") and "видишь только ты" in menu.help_text("owner")
-    assert "«⚡ Приоритет ПК»" in about.about_luna("owner", None)
+    assert "«⚡ Приоритет ПК»" in about.about_luna("owner", None)  # the PC's priority is set in the owner's bot
+    assert "«⚡ Приоритет ПК»" not in about.about_luna("adult", None)
 
 
 async def test_the_chat_model_may_offer_or_find_a_project_only_for_who_has_the_section(tmp_path: Path) -> None:
@@ -462,7 +465,9 @@ async def test_the_chat_model_may_offer_or_find_a_project_only_for_who_has_the_s
     said = await names["find_project"].run({"query": "тумба"})
     assert "показаны кнопками" in said and "Тумба под телевизор" in titles(w.sent()[1])[0]
 
-    for other in (member(OTHER, "adult", "Тимур"), member(33, "kid", "Аня")):
+    adult = {a.name for a in await context.actions(member(OTHER, "adult", "Тимур"))}
+    assert {"offer_project", "find_project"} <= adult  # the second adult has the section since 2026-12-09
+    for other in (member(33, "kid", "Аня"), member(34, "guest", "Гость")):
         assert not {"offer_project", "find_project"} & {a.name for a in await context.actions(other)}
 
 

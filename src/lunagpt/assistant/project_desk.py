@@ -33,7 +33,7 @@ BTN_PROJECTS = "🏗 Проекты"
 # Who has the section. While the owner is trying the first version it is the owner alone; the other
 # adult gets it by adding "adult" here, moving the «## owner» lines of about.md to «## adult» and adding
 # a "Что нового" line, which is what tells the family.
-PROJECT_ROLES: tuple[str, ...] = ("owner",)
+PROJECT_ROLES: tuple[str, ...] = ("owner", "adult")  # opened to the second adult 2026-12-09
 PREFIX = "pj"
 PROJECT_PREFIXES = {PREFIX, piece_desk.PREFIX, maker_desk.PREFIX}
 PAGE_SIZE = 6
