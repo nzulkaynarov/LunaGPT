@@ -37,6 +37,7 @@ def boards(drawing: dict[str, Any]) -> list[str]:
 
 
 YIELD = 0.8  # how much of a full sheet the parts take on a saw shop's cutting plan, as a rule of thumb
+OFFCUT = 0.25  # parts under this share of a sheet are not a reason to buy a whole one
 
 
 def area_line(material: str, area: float) -> str:
@@ -47,7 +48,10 @@ def area_line(material: str, area: float) -> str:
     if sheet is None:
         return line
     long, short = sheet.sheet_mm
-    count = max(1, math.ceil(area / (long * short / 1e6 * YIELD)))
+    whole = long * short / 1e6
+    if area < whole * OFFCUT:  # 0,2 m² of drawer fronts came out as «1 лист 2800 × 2070 мм» (2026-12-08)
+        return f"{line}: меньше четверти листа {long} × {short} мм, спроси в цеху обрезок или распил из их листа"
+    count = max(1, math.ceil(area / (whole * YIELD)))
     if count % 100 // 10 == 1 or count % 10 not in (1, 2, 3, 4):
         word = "листов"
     else:
