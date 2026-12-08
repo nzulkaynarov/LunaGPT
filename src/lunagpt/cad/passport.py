@@ -302,15 +302,22 @@ def _warnings(c: Canvas, notes: list[str], x: float, y: float, width: float, flo
         y -= 1.2
 
 
+def _area() -> tuple[float, float, float, float]:
+    """The working area of a sheet under its title: left, right, top and floor."""
+    top = PAGE_H - EDGE - 6.0
+    return EDGE + 6.0, PAGE_W - EDGE - 6.0, top - H_TITLE - 11.0, EDGE + STRIP + 7.0
+
+
 def _top(c: Canvas, title: str, under: str) -> tuple[float, float, float, float]:
     """The frame, the sheet's title and what stands under it. Returns the working area's left, right,
     top and floor."""
     _page(c)
-    left, right, top = EDGE + 6.0, PAGE_W - EDGE - 6.0, PAGE_H - EDGE - 6.0
+    left = EDGE + 6.0
+    top = PAGE_H - EDGE - 6.0
     _text(c, title, left, top - H_TITLE, H_TITLE, INK, bold=True)
     if under:
         _text(c, under, left, top - H_TITLE - 6.0, H_HEAD, SOFT)
-    return left, right, top - H_TITLE - 11.0, EDGE + STRIP + 7.0
+    return _area()
 
 
 def look(c: Canvas, drawing: dict[str, Any], info: Info, pictures: list[Path], sheet: int, of: int) -> None:
@@ -417,59 +424,137 @@ def _fitting(
     raise ValueError("not even one view fits the sheet")
 
 
-def sizes(c: Canvas, drawing: dict[str, Any], info: Info, sheet: int, of: int) -> str:
-    """The second sheet: the piece from outside with its overall sizes, and inside with the sizes that
-    place every board, each board lettered; the letters, what to buy and what to watch out for below."""
-    left, right, top, floor = _top(c, info.title, "Размеры и что внутри")
+@dataclass
+class SizesSheet:
+    """One sheet of sizes as laid out before it is drawn: its views, their scale and places, and whether
+    the lists of parts, purchases and warnings stand under them."""
+
+    views: list[dict[str, Any]]
+    k: float
+    places: list[tuple[float, float]]
+    lower: float  # where the views' room starts, above the lists or the note
+    lists: bool
+
+
+def _named(drawing: dict[str, Any], width: float) -> list[tuple[str, str]]:
+    """The parts that are made, each on one line of the column: its letter and name with how many."""
+    names = letters(drawing)
+    listed = []
+    for line in drawing["specification"]:
+        if line["position"] not in names:
+            continue
+        text = f"{line['name']} — {line['quantity']} шт."
+        while _width(text, H_BODY) > width:
+            text = text[: -len(f" — {line['quantity']} шт.") - 2] + f"… — {line['quantity']} шт."
+        listed.append((names[line["position"]], text))
+    return listed
+
+
+def size_sheets(drawing: dict[str, Any], info: Info) -> list[SizesSheet]:
+    """How the sizes are laid out. A piece that stands large enough with the lists under it gets one
+    sheet; a bigger one gets its views alone, on as many sheets as make them readable (one view a sheet
+    at most), and its lists go to the sheet of what to buy and warnings: the owner's hallway stood at
+    1:75 and a workbench at 1:100 under long lists, 2026-12-07."""
+    left, right, top, floor = _area()
     names = letters(drawing)
     every = [view for s in drawing["sheets"] if "detail_of" not in s for view in s["views"]][:4]
     third = (right - left - 16.0) / 3
-    made = [line for line in drawing["specification"] if line["position"] in names]
-    listed = [f"{line['name']} — {line['quantity']} шт." for line in made[:MAX_LISTED]]
+    listed = _named(drawing, third - 6.0)
     buy = [wrapped for line in bought(drawing) for wrapped in _wrap(line, H_BODY, third - 3.0)]
     warn = sum(len(_wrap(note, H_BODY, third - 5.0)) + 0.3 for note in info.notes)
-    # The lists take what they need, warnings included, and the views get the rest. A big piece with long
-    # lists gets fewer lines under its views: every part is on «Детали», what to buy and every warning on
-    # «Как собрать» (when there is one), so a passport with shorter lists is better than none.
-    wanted = max(len(listed) + (len(made) > MAX_LISTED), len(buy), warn)
-    for rows in sorted({wanted, *(cap for cap in LIST_CAPS if cap < wanted)}, reverse=True):
-        lower = floor + 9.0 + LINE_STEP * rows
-        try:
-            views, k, places = _fitting(every, names, right - left, top - lower)
-            break
-        except ValueError:
-            continue
-    else:
+    rows = max(min(len(listed), MAX_LISTED + 1), len(buy), warn)
+    lower = floor + 9.0 + LINE_STEP * rows
+    try:
+        views, k, places = _fitting(every, names, right - left, top - lower)
+        if k >= LEGIBLE_WITH_LISTS - 1e-9 and len(views) == len(every):
+            return [SizesSheet(views, k, places, lower, True)]
+    except ValueError:
+        pass
+    lettered = _lettered(every, names)
+    lower = floor + 6.0
+    best: tuple[float, list[SizesSheet]] | None = None
+    for size in sorted({len(lettered), min(2, len(lettered)), 1}, reverse=True):
+        sheets = []
+        for start in range(0, len(lettered), size):
+            group = lettered[start : start + size]
+            try:
+                k, places = _row(group, right - left, top - lower)
+            except ValueError:
+                if size > 1:
+                    break  # this grouping does not stand; fewer views a sheet may
+                continue  # one view alone too big even at 1:100: the others still go
+            sheets.append(SizesSheet(group, k, places, lower, False))
+        else:
+            if not sheets:
+                continue
+            worst = min(sheet.k for sheet in sheets)
+            if worst >= LEGIBLE - 1e-9:
+                return sheets
+            if best is None or worst > best[0] + 1e-9:
+                best = (worst, sheets)
+    if best is None:
         raise ValueError("not even one view fits the sheet")
-    for view, (x, y) in zip(views, places, strict=True):
-        _view(c, view, left + x, lower + y, k)
-        _badges(c, view, left + x, lower + y, k, names)
-    y = _heading(c, "Детали", left, lower - 5.0, third)
-    room = max(int(rows), 1)
-    if len(listed) > room or len(made) > len(listed):
-        listed = listed[: room - 1]  # the last line says where the rest is
-    for line, text in zip(made, listed, strict=False):
-        _text(c, names[line["position"]], left + 1.6, y, H_BODY, INK, anchor="middle", bold=True)
-        _text(c, text, left + 6.0, y, H_BODY, INK)
-        y -= LINE_STEP
-    if len(made) > len(listed):
-        _text(c, "Остальные — на листе «Детали».", left, y, H_BODY, SOFT)
-    x = left + third + 8.0
-    y = _heading(c, "Что купить", x, lower - 5.0, third)
-    _lines(c, bought(drawing), x, y, third, floor, hang=3.0)
-    if info.notes:
-        x = left + 2 * (third + 8.0)
-        y = _heading(c, "Обратите внимание", x, lower - 5.0, third)
-        _warnings(c, info.notes, x, y, third, floor)
+    return best[1]
+
+
+def sizes(
+    c: Canvas, drawing: dict[str, Any], info: Info, layout: SizesSheet, sheet: int, of: int, part: str = ""
+) -> str:
+    """A sheet of sizes: the piece from outside with its overall sizes, and inside with the sizes that
+    place every board, each board lettered; the letters, what to buy and what to watch out for below,
+    when they fit there. Returns the scale."""
+    under = "Размеры и что внутри" if layout.lists else "Размеры" + (f", {part}" if part else "")
+    left, right, top, floor = _top(c, info.title, under)
+    names = letters(drawing)
+    for view, (x, y) in zip(layout.views, layout.places, strict=True):
+        _view(c, view, left + x, layout.lower + y, layout.k)
+        _badges(c, view, left + x, layout.lower + y, layout.k, names)
+    if layout.lists:
+        _lists(c, drawing, info, left, right, layout.lower, floor)
+    else:
+        moved = LISTS_ARE.format(sheet="Как собрать" if info.steps else LISTS_TITLE) if _to_tell(drawing, info) else ""
+        _text(c, LETTERS_ARE + moved, left, floor, H_BODY, SOFT)
     _text(c, CAREFUL, left, floor - 4.6, H_NOTE, SOFT)
-    scale = eskd.scale_text(k)
+    scale = eskd.scale_text(layout.k)
     _strip(c, info, sheet, of, scale)
     c.showPage()
     return scale
 
 
+def _to_tell(drawing: dict[str, Any], info: Info) -> bool:
+    return bool(info.steps or info.notes or bought(drawing))
+
+
+def _lists(
+    c: Canvas, drawing: dict[str, Any], info: Info, left: float, right: float, lower: float, floor: float
+) -> None:
+    """Under the views: the lettered parts, what to buy and what to watch out for, in three columns."""
+    third = (right - left - 16.0) / 3
+    listed = _named(drawing, third - 6.0)
+    y = _heading(c, "Детали", left, lower - 5.0, third)
+    shown = listed if len(listed) <= MAX_LISTED + 1 else listed[:MAX_LISTED]
+    for letter, text in shown:
+        _text(c, letter, left + 1.6, y, H_BODY, INK, anchor="middle", bold=True)
+        _text(c, text, left + 6.0, y, H_BODY, INK)
+        y -= LINE_STEP
+    if len(listed) > len(shown):
+        _text(c, "Остальные — на листе «Детали».", left, y, H_BODY, SOFT)
+    x = left + third + 8.0
+    if bought(drawing):
+        y = _heading(c, "Что купить", x, lower - 5.0, third)
+        _lines(c, bought(drawing), x, y, third, floor, hang=3.0)
+        x += third + 8.0
+    if info.notes:
+        y = _heading(c, "Обратите внимание", x, lower - 5.0, right - x)
+        _warnings(c, info.notes, x, y, right - x if not bought(drawing) else third, floor)
+
+
 MAX_LISTED = 8
-LIST_CAPS = (12, 8, 5, 3)  # lines under the views of the sizes sheet when the views need the room
+LEGIBLE_WITH_LISTS = 1 / 10  # a piece shown smaller gets its views on sheets of their own
+LEGIBLE = 1 / 20  # the scale wanted for views alone; more sheets are taken for it, one view a sheet at most
+LISTS_TITLE = "Покупки и предупреждения"
+LETTERS_ARE = "Буквы деталей — как в таблице «Детали для распила»."
+LISTS_ARE = " Что купить и на что обратить внимание — на листе «{sheet}»."
 TABLE = (
     ("", 10.0),
     ("Деталь", 78.0),
@@ -564,10 +649,11 @@ MAX_STEPS = 16
 
 def assembly(c: Canvas, drawing: dict[str, Any], info: Info, sheet: int, of: int) -> None:
     """How to put it together, step by step, beside what to buy: the sheet a person keeps open while
-    working. Parts are called by their names, as on the other sheets and in the cut list."""
-    left, right, top, floor = _top(c, info.title, "Как собрать")
-    wide = (right - left - 10.0) * 0.64
-    y = _heading(c, "По шагам", left, top - 2.0, wide)
+    working. Parts are called by their names, as on the other sheets and in the cut list. Without steps
+    it is the sheet of what to buy and what to watch out for, which the sizes sheets had no room for."""
+    left, right, top, floor = _top(c, info.title, "Как собрать" if info.steps else LISTS_TITLE)
+    wide = (right - left - 10.0) * 0.64 if info.steps else -10.0
+    y = _heading(c, "По шагам", left, top - 2.0, wide) if info.steps else top
     for number, step in enumerate(info.steps[:MAX_STEPS], start=1):
         text = step.strip()
         if text[:2].rstrip(".").isdigit():  # a step that came numbered keeps one number, not two
@@ -600,18 +686,24 @@ def album(path: Path, drawing: dict[str, Any], info: Info, pictures: list[Path] 
     made = [line for line in drawing["specification"] if not line.get("bought")]
     tables = [made[start : start + TABLE_ROWS] for start in range(0, len(made), TABLE_ROWS)] or [[]]
     shown = [picture for picture in pictures or [] if picture.is_file()]
-    total = (1 if shown else 0) + 1 + len(tables) + (1 if info.steps else 0)
+    layouts = size_sheets(drawing, info)
+    # The sheet of steps, or of what to buy and warnings when the sizes sheets had no room for them.
+    last = info.steps or (not layouts[0].lists and _to_tell(drawing, info))
+    total = (1 if shown else 0) + len(layouts) + len(tables) + (1 if last else 0)
     pages = []
     if shown:
         look(c, drawing, info, shown, 1, total)
         pages.append({"document": "Паспорт", "title": "Как это выглядит", "scale": ""})
-    scale = sizes(c, drawing, info, len(pages) + 1, total)
-    pages.append({"document": "Паспорт", "title": "Размеры и что внутри", "scale": scale})
+    for index, layout in enumerate(layouts, start=1):
+        part = f"{index} из {len(layouts)}" if len(layouts) > 1 else ""
+        scale = sizes(c, drawing, info, layout, len(pages) + 1, total, part)
+        title = "Размеры и что внутри" if layout.lists else "Размеры"
+        pages.append({"document": "Паспорт", "title": title, "scale": scale})
     for index, rows in enumerate(tables):
         parts(c, drawing, info, rows, len(pages) + 1, total, index == len(tables) - 1)
         pages.append({"document": "Паспорт", "title": "Детали для распила", "scale": ""})
-    if info.steps:
+    if last:
         assembly(c, drawing, info, len(pages) + 1, total)
-        pages.append({"document": "Паспорт", "title": "Как собрать", "scale": ""})
+        pages.append({"document": "Паспорт", "title": "Как собрать" if info.steps else LISTS_TITLE, "scale": ""})
     c.save()
     return pages

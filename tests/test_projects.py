@@ -236,13 +236,22 @@ async def test_what_is_useful_but_not_needed_every_time_waits_behind_more(world:
     _, list_name, items, personal = w.add_to_list.call_args.args
     # board counted from the old cut list: 2 × 1.0 × 0.5 + 1.5 × 0.6 m²
     assert list_name == "Покупки" and not personal
-    assert items[0] == "ЛДСП 18 мм — около 1,9 м² по таблице распила — для «Слесарный стол»"
+    board = "ЛДСП 18 мм — около 1,9 м² по таблице распила: 1 лист 2750 × 1830 мм с запасом на распил"
+    assert items[0] == f"{board} — для «Слесарный стол»"
     assert "по альбому" in items[1]
 
     await w.press(more, "💰 Цены", shown=None)
     asked = w.search_chat.call_args.args[1]
     assert "ЛДСП 18 мм — около 1,9 м²" in asked and "Ташкент" in asked and "150 × 60 × 90 см" in asked
     assert w.sent()[0].startswith("💰 От 900 тысяч")
+    prompt = w.search_chat.call_args.args[1]
+    assert "Обращайся на «ты»" in prompt and "Ничего не спрашивай" in prompt
+    w.desk.card._place_of = lambda who: ""  # no city known: no guessing, the way to give one
+    asked_before = w.search_chat.await_count
+    await w.press(more, "💰 Цены", shown=None)
+    text = w.sent()[0]
+    assert text.startswith("💰 Чтобы найти цены, мне нужен твой город") and "🏙 Город для погоды" in text
+    assert board in text and w.search_chat.await_count == asked_before
 
     await w.press(more, "🔨 Собрано", shown=None)
     assert w.project().status == "built"
@@ -358,7 +367,7 @@ def test_what_to_buy_for_a_piece_of_the_new_ways_comes_from_its_measured_drawing
     folder = store.version_path(tmp_path, project.id, version.number)
     (folder / naming.version_file(project.id, 1, "_drawing.json")).write_text(json.dumps(drawing), encoding="utf-8")
     assert project_card.shopping(tmp_path, project, 1) == [
-        "ЛДСП 16 мм, белый — около 0,6 м² по таблице распила",
+        "ЛДСП 16 мм, белый — около 0,6 м² по таблице распила: 1 лист 2750 × 1830 мм с запасом на распил",
         "Ручка — 2 шт.",
         "Конфирмат 7×50 — 16 шт. (оценка)",
     ]

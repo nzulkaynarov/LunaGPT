@@ -85,7 +85,13 @@ PRICE_PROMPT = (
     "сегодняшние цены в месте, где живёт человек: материал, распил и кромка в цеху, крепёж и фурнитура. "
     "Ответь коротко и простыми словами: вилка «от и до» в местной валюте, из чего она сложилась, и что цены "
     "примерные и взяты из интернета. Если цен найти не удалось, честно скажи это и дай только количество, "
-    "ничего не выдумывай.\n\nИзделие: {title}, {overall}.\nНужно:\n{items}\nГде живёт человек: {place}."
+    "ничего не выдумывай. Обращайся на «ты». Ничего не спрашивай: ответить на это сообщение человек не "
+    "сможет. Площадь и число листов уже посчитаны по таблице распила, бери их как есть.\n\n"
+    "Изделие: {title}, {overall}.\nНужно:\n{items}\nГде живёт человек: {place}."
+)
+NO_PLACE = (
+    "💰 Чтобы найти цены, мне нужен твой город: «🗓 Мой день» → «☀️ Утренняя сводка» → «🏙 Город для погоды». "
+    "Потом нажми «💰 Цены» ещё раз.\n\nЧто купить для «{title}»:\n{items}"
 )
 NO_PRICE = "Не получилось узнать цены: поиск или модели сейчас недоступны. Что купить — в паспорте."
 BUILT_NOTE = "🔨 Отлично, «{title}» собрано! Если захочешь похожую вещь, нажми «⋯ Ещё» → «🧬 Похожую»."
@@ -436,10 +442,13 @@ class Card:
         if all(isinstance(plan.get(k), int | float) for k in ("width_mm", "depth_mm", "height_mm")):
             overall = sizes_line(plan)
         place = self._place_of(member) if self._place_of is not None else ""
+        items = "\n".join(f"- {x}" for x in lines)
+        if not place:  # prices without a place are guesses, and the person cannot answer a question here
+            await send_long(self._bot, member.telegram_id, NO_PLACE.format(title=project.title, items=items))
+            return
         question = PRICE_PROMPT.format(
-            title=project.title, overall=overall or "размеры в паспорте", items="\n".join(f"- {x}" for x in lines),
-            place=place or "не указано",
-        )  # fmt: skip
+            title=project.title, overall=overall or "размеры в паспорте", items=items, place=place
+        )
         async with ChatActionSender.typing(chat_id=member.telegram_id, bot=self._bot):
             try:
                 answer = await self._search_chat("Ты помогаешь оценить стоимость самодельной мебели.", question)

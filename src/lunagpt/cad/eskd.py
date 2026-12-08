@@ -521,15 +521,39 @@ def _dimension(
     _put(c, text, mx + nx * lift, my + ny * lift, H_SMALL, "middle", angle)
 
 
+def _span(dim: dict[str, Any], axis: int) -> tuple[float, float]:
+    ends = sorted((float(dim["a"][axis]), float(dim["b"][axis])))
+    return ends[0], ends[1]
+
+
+def _apart(one: dict[str, Any], other: dict[str, Any], axis: int) -> bool:
+    """Whether two sizes on one side can stand on one line: they meet at most at an end."""
+    (a0, a1), (b0, b1) = _span(one, axis), _span(other, axis)
+    return a1 <= b0 + 0.5 or b1 <= a0 + 0.5
+
+
 def order_rows(dims: list[dict[str, Any]]) -> None:
     """ГОСТ 2.307-2011, п. 5.12: size and extension lines should not cross, so on each side the run of
     shorter sizes stands nearer the outline and the overall size outermost, whatever rows were asked."""
     for side in ("below", "above", "left", "right"):
-        runs: dict[int, list[dict[str, Any]]] = {}
+        axis = 1 if side in ("left", "right") else 0
+        asked: dict[int, list[dict[str, Any]]] = {}
         for dim in dims:
             if dim["side"] == side:
-                runs.setdefault(int(dim["row"]), []).append(dim)
-        ordered = sorted(runs.values(), key=lambda run: (max(float(d["value"]) for d in run), -len(run)))
+                asked.setdefault(int(dim["row"]), []).append(dim)
+        # Sizes asked for one row that overlap cannot share it (a workbench's 900 and 350 stood on one
+        # line, their numbers on top of each other): each goes to the first run of that row it clears.
+        runs: list[list[dict[str, Any]]] = []
+        for _row, wanted in sorted(asked.items()):
+            mine: list[list[dict[str, Any]]] = []
+            for dim in sorted(wanted, key=lambda d: _span(d, axis)):
+                free = next((run for run in mine if all(_apart(dim, other, axis) for other in run)), None)
+                if free is None:
+                    mine.append([dim])
+                else:
+                    free.append(dim)
+            runs += mine
+        ordered = sorted(runs, key=lambda run: (max(float(d["value"]) for d in run), -len(run)))
         for row, run in enumerate(ordered):
             for dim in run:
                 dim["row"] = row
