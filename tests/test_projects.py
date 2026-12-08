@@ -367,7 +367,8 @@ def test_what_to_buy_for_a_piece_of_the_new_ways_comes_from_its_measured_drawing
     folder = store.version_path(tmp_path, project.id, version.number)
     (folder / naming.version_file(project.id, 1, "_drawing.json")).write_text(json.dumps(drawing), encoding="utf-8")
     assert project_card.shopping(tmp_path, project, 1) == [
-        "ЛДСП 16 мм, белый — около 0,6 м² по таблице распила: 1 лист 2750 × 1830 мм с запасом на распил",
+        "ЛДСП 16 мм, белый — около 0,6 м² по таблице распила: меньше четверти листа 2750 × 1830 мм, "
+        "спроси в цеху обрезок или распил из их листа",
         "Ручка — 2 шт.",
         "Конфирмат 7×50 — 16 шт. (оценка)",
     ]
