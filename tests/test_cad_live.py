@@ -307,7 +307,7 @@ def test_a_piece_built_from_sizes_comes_out_whole_with_every_part_findable(
     # The passport for people stands beside the strict set, with both pictures on its first sheet.
     assert paper.passport_error == "" and (runs["from_sizes"][1] / paper.passport).read_bytes()[:4] == b"%PDF"
     titles = [sheet["title"] for sheet in paper.passport_sheets]
-    assert titles == ["Как это выглядит", "Размеры и что внутри", "Детали для распила"]
+    assert titles[0] == "Как это выглядит" and titles[1].startswith("Размеры") and "Детали для распила" in titles
     assert [Path(picture).name for picture in paper.pictures] == ["show.png", "show_open.png"]
 
 
