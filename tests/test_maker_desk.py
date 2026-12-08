@@ -504,3 +504,14 @@ async def test_a_similar_piece_starts_from_the_plan_and_the_model_of_the_finishe
     w.engineer_saw.clear()
     await w.press(buttons, "✅ Делаем")
     assert final_script and final_script in json.dumps(w.engineer_saw[0], ensure_ascii=False)
+
+
+def test_steps_written_in_a_row_are_taken_apart_and_plain_lines_are_left_alone() -> None:
+    row = "1. Распилить ЛДСП 16 мм (планки 568×100). 2. Нарезать ХДФ. 3. Собрать корпуса, низ на 1400 мм."
+    assert maker_desk.steps_of(row) == [
+        "1. Распилить ЛДСП 16 мм (планки 568×100).", "2. Нарезать ХДФ.", "3. Собрать корпуса, низ на 1400 мм.",
+    ]  # fmt: skip
+    assert maker_desk.steps_of("Сначала так: 1) пилим 2) клеим") == ["Сначала так:", "1) пилим", "2) клеим"]
+    lines = "1. Пилим.\n\n2. Клеим 2 бруска по 1. 5 м.\nДай высохнуть."
+    assert maker_desk.steps_of(lines) == ["1. Пилим.", "2. Клеим 2 бруска по 1. 5 м.", "Дай высохнуть."]
+    assert maker_desk.steps_of("") == []

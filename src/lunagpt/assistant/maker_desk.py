@@ -14,6 +14,7 @@ The engineer and the checker are in lunagpt.assistant.engineer; this module is t
 import contextlib
 import json
 import logging
+import re
 import shutil
 import time
 from collections.abc import Awaitable, Callable
@@ -258,6 +259,24 @@ def plan_card(plan: dict[str, Any]) -> str:
         lines += ["", *(f"⚠️ {line}" for line in plan["warnings"])]
     lines += ["", TO_SKETCH]
     return "\n".join(lines)
+
+
+def steps_of(text: str) -> list[str]:
+    """The engineer's «how to make» as steps: one a line, or numbered in a row within a line. A kitchen's
+    six steps written as «1. … 2. … 3. …» came out in the passport as one step (2026-12-08)."""
+    out: list[str] = []
+    for line in (raw.strip() for raw in text.splitlines()):
+        cuts: list[int] = []
+        at = 0
+        while (found := re.compile(rf"(?:^|\s){len(cuts) + 1}[.)]\s").search(line, at)) is not None:
+            cuts.append(found.start())
+            at = found.end()
+        if len(cuts) < 2:
+            out += [line] if line else []
+            continue
+        pieces = [line[: cuts[0]], *(line[a:b] for a, b in zip(cuts, [*cuts[1:], len(line)], strict=True))]
+        out += [piece.strip() for piece in pieces if piece.strip()]
+    return out
 
 
 def measured(result: RunResult) -> str:
@@ -835,7 +854,7 @@ class MakerDesk:
                     # Built once more with the words for the passport: what it is, what it is fit for.
                     facts = [line for line in (outcome.summary, plan.get("materials", "")) if line]
                     notes = [*plan.get("warnings", []), *([outcome.not_fit_for] if outcome.not_fit_for else [])]
-                    steps = [line.strip() for line in outcome.how_to_make.splitlines() if line.strip()]
+                    steps = steps_of(outcome.how_to_make)
                     result, _ = await tools["run"](outcome.script, facts, notes, steps)
         finally:
             await self._forget(user_id, status.message_id)
@@ -853,7 +872,7 @@ class MakerDesk:
         if chosen is not None:
             chosen.approved = True
         project.summary = outcome.summary or project.summary
-        project.assembly = [line for line in outcome.how_to_make.splitlines() if line.strip()][:20]
+        project.assembly = steps_of(outcome.how_to_make)[:20]
         project.report = report_of(outcome)
         project.made = dict(plan)
         project.status, project.job, project.failure = "done", None, ""
