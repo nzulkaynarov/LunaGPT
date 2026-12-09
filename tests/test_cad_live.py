@@ -112,6 +112,12 @@ for n in range(3):
 desk = table("Стол", at=(2000, 700, 0), width=1200, depth=600, height=750, rail_z=150)
 print(desk)
 """
+# A turned leg, lofted through three circles: its curved surface is bounded loosely by the kernel.
+RUNS["turned"] = """
+rings = [Part.Wire(Part.makeCircle(r, App.Vector(0, 0, z))) for r, z in ((25, 0), (12, 500), (20, 1000))]
+show(Part.makeLoft(rings, True), "Ножка", color=(0.1, 0.1, 0.1), material="бук")
+detail("Ножка")
+"""
 # A cabinet whose door hides what is inside: two sides named apart, two shelves, one of them drilled.
 RUNS = {
     case: script.replace(
@@ -292,6 +298,19 @@ def test_a_drilled_plate_is_drawn_flat_with_its_hole_placed_from_two_edges(
     inside = drawing["sheets"][1]["views"][0]
     assert inside["title"] == "Вид спереди. Дверь не показана" and not inside["whole"]
     assert {mark["position"] for mark in inside["marks"]} >= {1, 2, 3}
+
+
+def test_a_round_part_is_measured_and_drawn_at_its_true_size(runs: dict[str, tuple[RunResult, Path]]) -> None:
+    """A lofted leg 50 mm across was measured 62 × 67 mm, and a round leg's top view carried 57 × 63 mm
+    for its 52: the plain box of a curve is the box of its control points."""
+    (leg,) = runs["turned"][0].parts
+    assert leg.size_mm == [50.0, 50.0, 1000.0]
+    (detail,) = _drawing(runs, "turned")["details"]
+    sizes = {view["look"]: view["size"] for view in detail["views"]}
+    assert sizes["top"] == pytest.approx([50.0, 50.0], abs=0.1)
+    assert sizes["front"] == pytest.approx([50.0, 1000.0], abs=0.1)
+    top = next(view for view in detail["views"] if view["look"] == "top")
+    assert {d["value"] for d in top["dims"]} == {50.0}
 
 
 def test_a_piece_built_from_sizes_comes_out_whole_with_every_part_findable(

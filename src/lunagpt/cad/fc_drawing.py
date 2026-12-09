@@ -185,6 +185,16 @@ def body(shape: Any) -> Any:
     return max(solids, key=lambda solid: solid.Volume)
 
 
+def tight_box(shape: Any) -> Any:
+    """The box a shape really fills. The plain BoundBox of a curved surface or edge is the box of its
+    control points: a lofted leg 50 mm across came out 62 × 67 mm, and a round leg seen from above
+    57 × 63 mm for its 52, and those sizes went onto the sheet and to the checker."""
+    try:
+        return shape.optimalBoundingBox(False, False)
+    except Exception:  # noqa: BLE001 - a shape the kernel cannot bound exactly keeps the plain box
+        return shape.BoundBox
+
+
 def curve_of(edge: Any) -> str:
     """What kind of line an edge is. The seam of a sphere and other degenerate edges have no curve at
     all, and asking for it raises."""
@@ -252,7 +262,7 @@ def _project(shapes: list[Any], right: Any, up: Any, eye: Any) -> dict[str, Any]
     hidden = [edge for index in (5, 6, 8) for edge in groups[index].Edges]
     if not visible:
         return None
-    box = Part.makeCompound(visible).BoundBox
+    box = tight_box(Part.makeCompound(visible))
     return {
         "size": [round(box.XLength, 2), round(box.YLength, 2)],
         "origin": [box.XMin, box.YMin],
