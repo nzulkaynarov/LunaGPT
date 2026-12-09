@@ -116,7 +116,7 @@ def _floating(made: list[dict[str, Any]], whole: Any) -> list[str]:
     with nothing on the floor (a shelf, a bracket) hangs on the wall behind it, its back. Nothing here
     knows what holds what; it only asks the kernel which parts touch."""
     shapes = [m["obj"].Shape for m in made]
-    boxes = [shape.BoundBox for shape in shapes]
+    boxes = [fc_drawing.tight_box(shape) for shape in shapes]
     group = list(range(len(made)))
 
     def root(i: int) -> int:
@@ -154,12 +154,12 @@ def _floating(made: list[dict[str, Any]], whole: Any) -> list[str]:
 
 
 def _measure(folder: str, made: list[dict[str, Any]]) -> dict[str, Any]:
-    whole = Part.makeCompound([m["obj"].Shape for m in made]).BoundBox
+    whole = fc_drawing.tight_box(Part.makeCompound([m["obj"].Shape for m in made]))
     os.makedirs(os.path.join(folder, "parts"), exist_ok=True)
     parts = []
     for index, m in enumerate(made, start=1):
         shape = m["obj"].Shape
-        box = shape.BoundBox
+        box = fc_drawing.tight_box(shape)
         stl = f"parts/{index:03d}.stl"
         shape.exportStl(os.path.join(folder, stl))
         parts.append(
