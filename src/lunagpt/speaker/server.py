@@ -40,6 +40,8 @@ EMOJI = re.compile("[\U0001f000-\U0001faff\U00002600-\U000027bf\U0001f1e6-\U0001
 MARKUP = re.compile(r"[*_`#>|~]+")
 LINK = re.compile(r"https?://\S+|www\.\S+")
 SPOKEN_LIMIT = 1500
+SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+PART_CHARS = 300
 
 
 def for_speech(text: str) -> str:
@@ -49,6 +51,20 @@ def for_speech(text: str) -> str:
     lines = [line.strip(" -•·:") for line in text.splitlines()]
     spoken = ". ".join(line for line in lines if line).replace("..", ".")
     return spoken[:SPOKEN_LIMIT].strip()
+
+
+def parts_of(text: str) -> list[str]:
+    """The first sentence alone, so it is voiced fast, then the rest in pieces of a few sentences."""
+    sentences = [s.strip() for s in SENTENCE_END.split(text) if s.strip()]
+    if not sentences:
+        return []
+    parts, current = [sentences[0]], ""
+    for sentence in sentences[1:]:
+        if current and len(current) + len(sentence) > PART_CHARS:
+            parts.append(current)
+            current = ""
+        current = f"{current} {sentence}".strip()
+    return [*parts, current] if current else parts
 
 
 class Speaker:
@@ -232,17 +248,24 @@ class Speaker:
             await self._say(said)
 
     async def _say(self, said: list[Said]) -> None:
+        """Voice what Luna said in parts, all at once, and play each as soon as it and those before it are
+        ready: the first sentence is heard while the rest is still being voiced."""
         heard = [item for item in said if not item.deleted]
-        sounds = [item.sound for item in heard if item.sound]
         text = " ".join(for_speech(item.text) for item in heard if item.text).strip()
-        if not sounds and text:
-            spoken = await speech.speak_reply(text)
-            if spoken is not None:
-                sounds = [spoken.ogg]
-        if not sounds:
-            await self._send({"type": "error" if text else "idle"})
-            return
+        parts = [asyncio.create_task(speech.speak_reply(part)) for part in parts_of(text)]
+        sounds = [item.sound for item in heard if item.sound and not text]  # a voice made elsewhere, as it is
         self._follow_up = bool(QUESTION_END.search(text))
+        played = 0
         for sound in sounds:
-            self._seq += 1
-            await self._send({"type": "play", "seq": self._seq, "format": "ogg"}, sound)
+            played += await self._play(sound)
+        for task in parts:
+            spoken = await task
+            if spoken is not None:
+                played += await self._play(spoken.ogg)
+        if not played:
+            await self._send({"type": "error" if text else "idle"})
+
+    async def _play(self, sound: bytes) -> int:
+        self._seq += 1
+        await self._send({"type": "play", "seq": self._seq, "format": "ogg"}, sound)
+        return 1
