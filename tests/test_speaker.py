@@ -3,6 +3,7 @@
 import math
 from array import array
 from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiogram import Bot
@@ -150,3 +151,70 @@ async def test_the_speaker_hears_and_speaks_with_the_quicker_models_first(monkey
     assert asked == [llm.VOICE_CLOUD_MODEL]
     assert speech.FAST_VOICE_MODELS[0] == "luna-voice-lite"
     assert set(speech.FAST_VOICE_MODELS) == set(speech.VOICE_MODELS)  # the same two, only the order differs
+
+
+class _Ears:
+    def __init__(self) -> None:
+        self.fed: list[bytes] = []
+        self.opened = 0
+
+    def feed(self, pcm: bytes) -> None:
+        self.fed.append(pcm)
+
+    def take_wake(self) -> bool:
+        return False
+
+    def open(self, seconds: float = 0) -> None:
+        self.opened += 1
+
+
+def _speaker(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[dict[str, Any]], list[list[Said]]]:
+    from lunagpt.speaker import server
+
+    speaker: Any = server.Speaker(
+        MagicMock(), MagicMock(), MagicMock(), Relay(), token="t", key="k", model_path="/nowhere"
+    )
+    sent: list[dict[str, Any]] = []
+    said: list[list[Said]] = []
+
+    async def send(message: dict[str, Any], sound: bytes | None = None) -> None:
+        sent.append(message)
+
+    async def say(items: list[Said]) -> None:
+        said.append(items)
+
+    monkeypatch.setattr(speaker, "_send", send)
+    monkeypatch.setattr(speaker, "_say", say)
+    speaker._ears = _Ears()
+    return speaker, sent, said
+
+
+@pytest.mark.asyncio
+async def test_the_chime_is_not_heard_as_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    speaker, sent, _ = _speaker(monkeypatch)
+    await speaker._chime({"type": "listen"})
+    await speaker._hear(b"\x10\x20" * 1600)
+    assert sent == [{"type": "listen"}] and speaker._ears.fed == [bytes(3200)]
+    speaker._quiet_until = 0.0
+    await speaker._hear(b"\x10\x20" * 1600)
+    assert speaker._ears.fed[-1] == b"\x10\x20" * 1600
+
+
+@pytest.mark.asyncio
+async def test_a_request_without_words_is_asked_again_aloud(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lunagpt.speaker import server
+    from lunagpt.speaker.ears import Heard
+
+    speaker, sent, said = _speaker(monkeypatch)
+    monkeypatch.setattr(server, "transcribe_pcm", AsyncMock(return_value=""))
+    await speaker._serve(Heard(b"\x01\x02" * 8000, woke=True))
+    assert [item.text for item in said[0]] == [server.NOT_HEARD] and speaker._follow_up
+    monkeypatch.setattr(server, "transcribe_pcm", AsyncMock(return_value="Луна"))
+    await speaker._serve(Heard(b"\x01\x02" * 8000, woke=True))
+    assert sent[-1] == {"type": "listen"} and speaker._ears.opened == 1
+
+
+def test_a_model_repeating_its_instructions_is_not_a_transcript() -> None:
+    assert not llm._is_transcript("Follow these specific instructions for formatting the answer: Only output")
+    assert not llm._is_transcript("00:01") and not llm._is_transcript("77501")
+    assert llm._is_transcript("сколько будет 7 на 8")

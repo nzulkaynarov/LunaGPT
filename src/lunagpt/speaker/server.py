@@ -41,6 +41,10 @@ EMOJI = re.compile("[\U0001f000-\U0001faff\U00002600-\U000027bf\U0001f1e6-\U0001
 MARKUP = re.compile(r"[*_`#>|~]+")
 LINK = re.compile(r"https?://\S+|www\.\S+")
 SPOKEN_LIMIT = 1500
+# How long a chime takes from the server's word to the end of its echo in the microphone: the phone starts it,
+# Bluetooth delays it by a few hundred milliseconds, and its sound comes back over the same line.
+CHIME_SECONDS = 0.9
+NOT_HEARD = "Не расслышала. Повтори, пожалуйста."
 SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 PART_CHARS = 300
 
@@ -97,6 +101,7 @@ class Speaker:
         self._follow_up = False
         self._title = ""
         self._seq = 0
+        self._quiet_until = 0.0  # monotonic time until which the microphone is taken as silent (a chime)
         relay.deliver = self._deliver
 
     async def ensure_member(self) -> None:
@@ -166,9 +171,11 @@ class Speaker:
         ears = self._ears
         if ears is None or self._speaking:
             return  # her own voice from the loudspeaker is not listened to
+        if time.monotonic() < self._quiet_until:
+            pcm = bytes(len(pcm))  # the chime, ten times louder than a voice, would be heard as the request
         heard = await asyncio.to_thread(ears.feed, pcm)
         if ears.take_wake():
-            await self._send({"type": "wake"})  # the phone turns the music down and chimes
+            await self._chime({"type": "wake"})  # the phone turns the music down and chimes
         if heard is not None and not self._busy:
             self._busy = True
             asyncio.create_task(self._serve(heard))
@@ -184,6 +191,11 @@ class Speaker:
                 self._ears.open()
                 self._follow_up = False
         self._speaking = speaking
+
+    async def _chime(self, message: dict[str, Any]) -> None:
+        """A message the phone answers with a chime; the microphone counts as silent until it has played."""
+        self._quiet_until = time.monotonic() + CHIME_SECONDS
+        await self._send(message)
 
     async def _send(self, message: dict[str, Any], sound: bytes | None = None) -> None:
         ws = self._ws
@@ -208,12 +220,13 @@ class Speaker:
             if text is None:
                 await self._send({"type": "error"})
                 return
-            if not text.strip() or commands.is_only_name(text):
-                if heard.woke and self._ears is not None:
-                    self._ears.open()
-                    await self._send({"type": "listen"})
-                else:
-                    await self._send({"type": "idle"})
+            if text.strip() and commands.is_only_name(text) and self._ears is not None:
+                self._ears.open()
+                await self._chime({"type": "listen"})
+                return
+            if not text.strip():
+                await self._say([Said(0, text=NOT_HEARD)])  # a chime alone left people guessing (2026-12-13)
+                self._follow_up = True
                 return
             command = commands.parse(text)
             if command is not None and command.action != "luna":

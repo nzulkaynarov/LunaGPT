@@ -325,7 +325,7 @@ MIDDLE_UP_TO = 12
 VOICE_LOCAL_MODEL = "luna-local"
 VOICE_CLOUD_MODEL = "luna-fast"
 VOICE_TIMEOUT_SECONDS = 45.0
-VOICE_PROMPT_ECHOES = ("transcribe the following", "сегмент речи")
+VOICE_PROMPT_ECHOES = ("transcribe the following", "сегмент речи", "follow these specific instructions", "only output")
 # Based on Google's Gemma transcription prompt; without the last three lines the models drop or obey spoken commands.
 VOICE_PROMPT = (
     "Transcribe the following speech segment into text. The speech is in Russian or English, sometimes mixed. "
