@@ -47,17 +47,24 @@ def ensure_pulse() -> None:
     """PulseAudio up, with the phone's microphone as its default source and never put to sleep."""
     if subprocess.run(["pulseaudio", "--check"], check=False).returncode != 0:
         _run("pulseaudio", "--start", "--exit-idle-time=-1")
-    sources = _run("pactl", "list", "short", "sources")
-    if "sles" not in sources.lower() and "opensl" not in sources.lower():
+    microphone = _microphone()
+    if microphone is None:
         _run("pactl", "load-module", "module-sles-source")
-        sources = _run("pactl", "list", "short", "sources")
+        microphone = _microphone()
     _run("pactl", "unload-module", "module-suspend-on-idle")
-    for line in sources.splitlines():
-        name = line.split("\t")[1] if "\t" in line else ""
-        if "sles" in name.lower() or "opensl" in name.lower():
-            _run("pactl", "set-default-source", name)
-            return
-    log.warning("no microphone source in PulseAudio: %s", sources.strip() or "none")
+    if microphone is None:
+        log.warning("no microphone in PulseAudio; has Termux the microphone permission?")
+        return
+    _run("pactl", "set-default-source", microphone)
+
+
+def _microphone() -> str | None:
+    """The phone's microphone source; the output's monitor is named after OpenSL too, and is not one."""
+    for line in _run("pactl", "list", "short", "sources").splitlines():
+        fields = line.split("\t")
+        if len(fields) > 2 and "sles" in fields[2].lower() and not fields[1].endswith(".monitor"):
+            return fields[1]
+    return None
 
 
 class Music:
@@ -157,8 +164,13 @@ class Speaker:
         """The microphone into the line, for as long as the line is open."""
         while True:
             await asyncio.to_thread(ensure_pulse)
+            microphone = await asyncio.to_thread(_microphone)
+            if microphone is None:
+                await asyncio.sleep(30)
+                continue
             process = await asyncio.create_subprocess_exec(
-                "parec", "--raw", f"--rate={RATE}", "--channels=1", "--format=s16le", "--latency-msec=100",
+                "parec", f"--device={microphone}", "--raw", f"--rate={RATE}", "--channels=1", "--format=s16le",
+                "--latency-msec=100",
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             )  # fmt: skip
             assert process.stdout is not None
