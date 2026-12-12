@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from lunagpt.assistant import access
+from lunagpt.assistant import access, brief
 from lunagpt.assistant.about import about_luna, is_about_question, owner_name
 from lunagpt.assistant.calendar_desk import CalendarDesk
 from lunagpt.assistant.list_desk import ListDesk
@@ -48,6 +48,24 @@ OFFER_PROJECT_TOOL = {
         },
     },
 }
+WEATHER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "The weather now and the forecast for the next days, from a weather service.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "city": {"type": "string", "description": "A city, only when the person named one; else empty"},
+                "days": {"type": "integer", "description": "How many days ahead, 1–7; 3 if not said"},
+            },
+        },
+    },
+}
+WEATHER_BLOCK = (
+    "\n\nПогоду узнавай инструментом get_weather, а не поиском: в нём текущая погода и прогноз по дням. "
+    "Если город не назван, он берёт город человека."
+)
 FIND_PROJECT_TOOL = {
     "type": "function",
     "function": {
@@ -91,6 +109,22 @@ def number_of(args: dict[str, Any]) -> int | None:
         return int(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+async def weather_for(member: AssistantMember, city: str, days: Any = None) -> str:
+    """The weather for the named city, or for the person's own city from the morning brief settings."""
+    count = days if isinstance(days, int) and 1 <= days <= 7 else 3
+    if city.strip():
+        place = await brief.find_city(city)
+        if place is None:
+            return f"Город «{city.strip()}» не найден или сервис погоды не отвечает."
+        name, lat, lon = place.name, place.lat, place.lon
+    elif member.brief_city and member.brief_lat is not None and member.brief_lon is not None:
+        name, lat, lon = member.brief_city, member.brief_lat, member.brief_lon
+    else:
+        return "Город человека не задан: спроси, какой город, или его можно указать в «Утренней сводке»."
+    found = await brief.outlook(lat, lon, count)
+    return f"Погода, {name}:\n{found}" if found else "Сервис погоды сейчас не отвечает."
 
 
 class ChatContext:
@@ -152,6 +186,11 @@ class ChatContext:
             Action(schema, run, REMINDERS_BLOCK, REMINDER_HINT)
             for schema, run in zip(REMINDER_TOOLS, runs, strict=True)
         ]
+
+        async def get_weather(args: dict[str, Any]) -> str:
+            return await weather_for(member, str(args.get("city") or ""), args.get("days"))
+
+        actions.append(Action(WEATHER_TOOL, get_weather, WEATHER_BLOCK))
         projects = self._projects
         if projects is not None and projects.installed and member.role in PROJECT_ROLES:
             recent_photo = self._recent_photo
