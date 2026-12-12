@@ -633,8 +633,10 @@ async def transcribe_pcm(
     on_cost: Callable[[float], None] | None = None,
     local_only: bool = False,
     client_tag: str = "luna-assistant",
+    cloud_first: bool = False,
 ) -> str | None:
-    """The words in 16 kHz 16-bit mono sound, as transcribe_voice gives them for a voice note."""
+    """The words in 16 kHz 16-bit mono sound, as transcribe_voice gives them for a voice note. `cloud_first` is
+    for someone waiting aloud: the cloud model took 0.9–1.5 s where the local one took 2.4–3.3 s (2026-12-13)."""
     if await asyncio.to_thread(is_silent, pcm):
         return ""
     wav = to_wav(pcm)
@@ -647,7 +649,8 @@ async def transcribe_pcm(
     }
     answered = False
     async with httpx.AsyncClient() as client:
-        for model in [VOICE_LOCAL_MODEL] if local_only else [VOICE_LOCAL_MODEL, VOICE_CLOUD_MODEL]:
+        order = [VOICE_CLOUD_MODEL, VOICE_LOCAL_MODEL] if cloud_first else [VOICE_LOCAL_MODEL, VOICE_CLOUD_MODEL]
+        for model in [VOICE_LOCAL_MODEL] if local_only else order:
             try:
                 reply = await _chat(client, _voice_payload(model, wav, metadata), on_cost, VOICE_TIMEOUT_SECONDS)
             except (httpx.HTTPError, KeyError) as exc:

@@ -1,5 +1,7 @@
 """The speaker in the room: its own commands, and Luna's messages to it turned into speech."""
 
+import math
+from array import array
 from typing import Any, cast
 
 import pytest
@@ -8,7 +10,7 @@ from aiogram.methods import SendMessage
 from aiogram.methods.base import Response
 from aiogram.types import BufferedInputFile, Message
 
-from lunagpt.assistant import access, gateway, llm
+from lunagpt.assistant import access, gateway, llm, speech
 from lunagpt.assistant.llm import ReplyOptions
 from lunagpt.assistant.telegram import send_model_reply
 from lunagpt.speaker import commands
@@ -132,3 +134,19 @@ def test_an_answer_is_voiced_first_sentence_alone_then_in_short_parts() -> None:
 def test_the_speaker_asks_the_model_for_a_short_answer() -> None:
     assert ReplyOptions(spoken=True, device=True).device
     assert "одним-двумя короткими" in llm.SPEAKER_BLOCK
+
+
+@pytest.mark.asyncio
+async def test_the_speaker_hears_and_speaks_with_the_quicker_models_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+
+    async def chat(_client: Any, payload: dict[str, Any], *_args: Any) -> dict[str, Any]:
+        asked.append(payload["model"])
+        return {"content": "какая погода"}
+
+    monkeypatch.setattr(llm, "_chat", chat)
+    pcm = array("h", (int(8000 * math.sin(i * 0.05)) for i in range(16_000))).tobytes()
+    assert await llm.transcribe_pcm("adult", -101, pcm, cloud_first=True) == "какая погода"
+    assert asked == [llm.VOICE_CLOUD_MODEL]
+    assert speech.FAST_VOICE_MODELS[0] == "luna-voice-lite"
+    assert set(speech.FAST_VOICE_MODELS) == set(speech.VOICE_MODELS)  # the same two, only the order differs
