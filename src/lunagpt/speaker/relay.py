@@ -16,7 +16,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, get_args
+from typing import Any, cast, get_args
 
 from aiogram import Bot
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware, NextRequestMiddlewareType
@@ -92,7 +92,8 @@ class Relay(BaseRequestMiddleware):
             return await make_request(bot, method)
         assert isinstance(chat_id, int)
         result = await self._keep(chat_id, method)
-        return Response[Any](ok=True, result=result)
+        # aiogram's chain hands back the result itself, though the base class names it a Response.
+        return cast(Response[TelegramType], result)
 
     async def _keep(self, device: int, method: TelegramMethod[Any]) -> Any:
         turn = _TURN.get()

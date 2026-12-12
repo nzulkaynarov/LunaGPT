@@ -1,10 +1,10 @@
 """The speaker in the room: its own commands, and Luna's messages to it turned into speech."""
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from aiogram import Bot
-from aiogram.methods import DeleteMessage, EditMessageText, SendChatAction, SendMessage, SendVoice
+from aiogram.methods import SendMessage
 from aiogram.methods.base import Response
 from aiogram.types import BufferedInputFile, Message
 
@@ -59,24 +59,20 @@ def test_a_message_is_said_without_pictures_markup_or_links() -> None:
     assert for_speech(text) == "Напомню завтра в 9:00: позвонить маме. Подробнее. Отменить"
 
 
-async def _never(bot: Bot, method: Any) -> Response[Any]:
-    raise AssertionError("a message to a device must not reach Telegram")
-
-
 async def test_what_luna_sends_the_speaker_in_a_turn_is_kept_not_sent() -> None:
+    """Through the bot itself, as Luna sends: the answer comes back as a Message and nothing reaches Telegram."""
     relay = Relay()
     bot = Bot("123456:" + "A" * 35)
+    bot.session.middleware(relay)
     async with relay.turn(DEVICE) as turn:
-        thinking = (await relay(_never, bot, SendMessage(chat_id=DEVICE, text="Ищу в интернете…"))).result
-        assert isinstance(thinking, Message)
-        await relay(_never, bot, DeleteMessage(chat_id=DEVICE, message_id=thinking.message_id))
-        reply = (await relay(_never, bot, SendMessage(chat_id=DEVICE, text="Черно"))).result
-        assert isinstance(reply, Message)
-        await relay(_never, bot, EditMessageText(chat_id=DEVICE, message_id=reply.message_id, text="Чернови"))
-        await relay(_never, bot, EditMessageText(chat_id=DEVICE, message_id=reply.message_id, text="Ответ."))
-        voice = BufferedInputFile(b"OggS-voice", "luna.ogg")
-        await relay(_never, bot, SendVoice(chat_id=DEVICE, voice=voice))
-        assert (await relay(_never, bot, SendChatAction(chat_id=DEVICE, action="typing"))).result is True
+        thinking = await bot.send_message(DEVICE, "Ищу в интернете…")
+        assert isinstance(thinking, Message) and thinking.chat.id == DEVICE
+        assert await bot.delete_message(DEVICE, thinking.message_id) is True
+        reply = await bot.send_message(DEVICE, "Черно")
+        await bot.edit_message_text("Чернови", chat_id=DEVICE, message_id=reply.message_id)
+        await bot.edit_message_text("Ответ.", chat_id=DEVICE, message_id=reply.message_id)
+        await bot.send_voice(DEVICE, BufferedInputFile(b"OggS-voice", "luna.ogg"))
+        assert await bot.send_chat_action(DEVICE, "typing") is True
     kept = [(s.text, s.sound, s.deleted) for s in turn.said]
     assert kept == [("Ищу в интернете…", None, True), ("Ответ.", None, False), ("", b"OggS-voice", False)]
     await bot.session.close()
@@ -92,7 +88,7 @@ async def test_a_ring_outside_a_turn_goes_to_the_speaker_at_once_and_people_stil
 
     async def telegram(bot: Bot, method: Any) -> Response[Any]:
         sent.append(method)
-        return Response[Any](ok=True, result=True)
+        return cast(Response[Any], True)
 
     relay = Relay(deliver)
     bot = Bot("123456:" + "A" * 35)
