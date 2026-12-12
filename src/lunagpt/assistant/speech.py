@@ -19,6 +19,8 @@ from lunagpt.config import settings
 logger = logging.getLogger("lunagpt.assistant.speech")
 
 VOICE_MODELS = ("luna-voice", "luna-voice-lite")
+# The speaker in the room: the lite model, same voice, about 2 s for a sentence against 3.1–3.4 s (2026-12-13)
+FAST_VOICE_MODELS = ("luna-voice-lite", "luna-voice")
 VOICE_NAME = "Capella"  # the owner's choice on 2026-11-13; it reads Russian and English
 SPEECH_TIMEOUT_SECONDS = 90.0
 MAX_SPOKEN_CHARS = 3000  # about three and a half minutes, enough for a bedtime story
@@ -149,9 +151,9 @@ def from_wav(data: bytes) -> SpokenReply:
     return SpokenReply(encode_voice(pcm, rate), max(1, round(len(pcm) / SAMPLE_BYTES / rate)))
 
 
-async def _synthesize(text: str) -> SpokenReply:
+async def _synthesize(text: str, models: tuple[str, ...] = VOICE_MODELS) -> SpokenReply:
     async with httpx.AsyncClient() as client:
-        for model in VOICE_MODELS:
+        for model in models:
             try:
                 response = await client.post(
                     speech_endpoint(),
@@ -181,13 +183,14 @@ async def _synthesize(text: str) -> SpokenReply:
     raise RuntimeError("no voice model answered")
 
 
-async def speak_reply(reply: str) -> SpokenReply | None:
-    """Voice a reply, or return None: the text has already been sent, so a failure here must stay quiet."""
+async def speak_reply(reply: str, fast: bool = False) -> SpokenReply | None:
+    """Voice a reply, or return None: the text has already been sent, so a failure here must stay quiet.
+    `fast` puts the quicker model first, for someone waiting to hear the answer."""
     text = speakable_text(reply)
     if text is None:
         return None
     try:
-        return await _synthesize(text)
+        return await _synthesize(text, FAST_VOICE_MODELS if fast else VOICE_MODELS)
     except Exception:
         logger.warning("could not voice a reply", exc_info=True)
         return None

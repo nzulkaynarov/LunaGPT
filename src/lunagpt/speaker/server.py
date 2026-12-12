@@ -202,7 +202,9 @@ class Speaker:
         started = time.monotonic()
         try:
             with gateway.using(self._key):
-                text = await transcribe_pcm(DEVICE_ROLE, DEVICE_ID, heard.sound, client_tag="luna-speaker")
+                text = await transcribe_pcm(
+                    DEVICE_ROLE, DEVICE_ID, heard.sound, client_tag="luna-speaker", cloud_first=True
+                )
             if text is None:
                 await self._send({"type": "error"})
                 return
@@ -263,7 +265,7 @@ class Speaker:
         ready: the first sentence is heard while the rest is still being voiced."""
         heard = [item for item in said if not item.deleted]
         text = " ".join(for_speech(item.text) for item in heard if item.text).strip()
-        parts = [asyncio.create_task(speech.speak_reply(part)) for part in parts_of(text)]
+        parts = [asyncio.create_task(speech.speak_reply(part, fast=True)) for part in parts_of(text)]
         sounds = [item.sound for item in heard if item.sound and not text]  # a voice made elsewhere, as it is
         self._follow_up = bool(QUESTION_END.search(text))
         played = 0
