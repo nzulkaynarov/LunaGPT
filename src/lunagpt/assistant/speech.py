@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from lunagpt.assistant import gateway
 from lunagpt.assistant.audio import SAMPLE_BYTES, encode_voice
 from lunagpt.config import settings
 
@@ -165,7 +166,7 @@ async def _synthesize(text: str) -> SpokenReply:
                         },
                     },
                     headers={
-                        "Authorization": f"Bearer {settings.litellm_assistant_key}",
+                        "Authorization": f"Bearer {gateway.key()}",
                         # the speech route does not always pass the body's metadata on; headers always reach
                         # the Langfuse logger, so a voice reply is never counted as an unknown caller
                         "X-Luna-Client": "luna-assistant",

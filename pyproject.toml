@@ -16,6 +16,8 @@ dependencies = [
     "phonenumberslite>=9,<10",
     "av>=14,<17",
     "google-auth[requests]>=2.35,<3",
+    "vosk>=0.3.45",
+    "webrtcvad-wheels>=2.0.14.post1",
 ]
 
 [dependency-groups]
