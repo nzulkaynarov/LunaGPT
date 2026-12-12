@@ -10,6 +10,7 @@ from aiogram.types import BufferedInputFile, Message
 
 from lunagpt.assistant import access, gateway, llm
 from lunagpt.assistant.llm import ReplyOptions
+from lunagpt.assistant.telegram import send_model_reply
 from lunagpt.speaker import commands
 from lunagpt.speaker.relay import Relay, Said
 from lunagpt.speaker.server import PART_CHARS, for_speech, parts_of
@@ -73,9 +74,16 @@ async def test_what_luna_sends_the_speaker_in_a_turn_is_kept_not_sent() -> None:
         await bot.edit_message_text("Чернови", chat_id=DEVICE, message_id=reply.message_id)
         await bot.edit_message_text("Ответ.", chat_id=DEVICE, message_id=reply.message_id)
         await bot.send_voice(DEVICE, BufferedInputFile(b"OggS-voice", "luna.ogg"))
+        rich = await send_model_reply(bot, DEVICE, "**Плюс пять**, вечером дождь.")
+        assert rich and rich[0] > 0
         assert await bot.send_chat_action(DEVICE, "typing") is True
     kept = [(s.text, s.sound, s.deleted) for s in turn.said]
-    assert kept == [("Ищу в интернете…", None, True), ("Ответ.", None, False), ("", b"OggS-voice", False)]
+    assert kept == [
+        ("Ищу в интернете…", None, True),
+        ("Ответ.", None, False),
+        ("", b"OggS-voice", False),
+        ("**Плюс пять**, вечером дождь.", None, False),
+    ]
     await bot.session.close()
 
 
