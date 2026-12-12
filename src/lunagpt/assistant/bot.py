@@ -805,6 +805,7 @@ class LunaBot:
                     on_cost=costs.append,
                     family_facts=await self._memory.family.recall(current.role, text) if self._memory else (),
                     spoken=speak,
+                    device=access.is_device(user_id),
                     image=image,
                     image_type=image_type,
                     earlier_photo=earlier_photo,
@@ -829,7 +830,7 @@ class LunaBot:
         sent = await send_model_reply(self._bot, user_id, reply, self.projects.offer_markup(user_id))
         await self.feedback.remember(user_id, sent, trace_id)
         await self._react(user_id, message_id, DONE_REACTION if member.role == "kid" else None)
-        if speak and not stopped:
+        if speak and not stopped and not access.is_device(user_id):  # the speaker voices it in parts itself
             await self._send_voice_reply(user_id, reply)
         if self._memory and text != PHOTO_DEFAULT and not scheduled:
             task = asyncio.create_task(self._memory.remember(user_id, member.role, text))

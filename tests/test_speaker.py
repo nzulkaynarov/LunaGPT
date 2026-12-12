@@ -8,10 +8,11 @@ from aiogram.methods import SendMessage
 from aiogram.methods.base import Response
 from aiogram.types import BufferedInputFile, Message
 
-from lunagpt.assistant import access, gateway
+from lunagpt.assistant import access, gateway, llm
+from lunagpt.assistant.llm import ReplyOptions
 from lunagpt.speaker import commands
 from lunagpt.speaker.relay import Relay, Said
-from lunagpt.speaker.server import for_speech
+from lunagpt.speaker.server import PART_CHARS, for_speech, parts_of
 
 DEVICE = -101
 
@@ -109,3 +110,17 @@ def test_a_turn_can_spend_from_the_speakers_own_key(monkeypatch: pytest.MonkeyPa
     with gateway.using("speaker"):
         assert gateway.key() == "speaker"
     assert gateway.key() == "family"
+
+
+def test_an_answer_is_voiced_first_sentence_alone_then_in_short_parts() -> None:
+    text = "Сегодня плюс пять. " + "Вечером дождь, ветер слабый, зонт пригодится. " * 12
+    parts = parts_of(text.strip())
+    assert parts[0] == "Сегодня плюс пять."
+    assert " ".join(parts) == text.strip()
+    assert all(len(part) <= PART_CHARS + 60 for part in parts)
+    assert parts_of("") == []
+
+
+def test_the_speaker_asks_the_model_for_a_short_answer() -> None:
+    assert ReplyOptions(spoken=True, device=True).device
+    assert "одним-двумя короткими" in llm.SPEAKER_BLOCK
