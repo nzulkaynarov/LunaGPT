@@ -59,6 +59,15 @@ class Turn:
 
 Deliver = Callable[[int, list[Said]], Awaitable[None]]
 
+
+def _text_of(method: TelegramMethod[Any]) -> str:
+    """The words of a message, wherever the method keeps them: Luna's answers go as rich Markdown."""
+    rich = getattr(method, "rich_message", None)
+    if rich is not None:
+        return str(getattr(rich, "markdown", "") or "")
+    return str(getattr(method, "text", None) or getattr(method, "caption", None) or "")
+
+
 _TURN: ContextVar[Turn | None] = ContextVar("speaker_turn", default=None)
 _IDS = itertools.count(1_000_000)
 
@@ -102,7 +111,7 @@ class Relay(BaseRequestMiddleware):
         if isinstance(method, (EditMessageText, EditMessageCaption)):
             said = self._recent.get(int(method.message_id or 0))
             if said is not None:
-                said.text = (method.text if isinstance(method, EditMessageText) else method.caption) or ""
+                said.text = _text_of(method)
             return True
         if isinstance(method, DeleteMessage):
             said = self._recent.get(int(method.message_id))
@@ -112,7 +121,7 @@ class Relay(BaseRequestMiddleware):
         returning = getattr(method, "__returning__", None)
         if returning is not Message and Message not in get_args(returning):
             return True if returning is bool or bool in get_args(returning) else []
-        said = Said(next(_IDS), text=str(getattr(method, "text", None) or getattr(method, "caption", None) or ""))
+        said = Said(next(_IDS), text=_text_of(method))
         if isinstance(method, (SendVoice, SendAudio)):
             file = method.voice if isinstance(method, SendVoice) else method.audio
             if isinstance(file, BufferedInputFile):
