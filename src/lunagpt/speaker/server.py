@@ -19,6 +19,7 @@ from typing import Any
 from aiogram import Bot
 from aiogram.types import Message
 from aiohttp import WSMsgType, web
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -99,13 +100,23 @@ class Speaker:
         relay.deliver = self._deliver
 
     async def ensure_member(self) -> None:
-        """The speaker's member, made once; its reminders and lists live under it."""
+        """The speaker's member, made once; its reminders and lists live under it. It stands in the owner's home,
+        so until it has a city of its own it takes the owner's, for the weather."""
         async with self._sessions() as db:
             await db.execute(
                 insert(AssistantMember)
                 .values(telegram_id=DEVICE_ID, name=DEVICE_NAME, role=DEVICE_ROLE)
                 .on_conflict_do_nothing(index_elements=["telegram_id"])
             )
+            with_city = AssistantMember.brief_city.is_not(None)
+            found = await db.execute(select(AssistantMember).where(AssistantMember.role == "owner", with_city))
+            owner = found.scalars().first()
+            if owner is not None:
+                await db.execute(
+                    update(AssistantMember)
+                    .where(AssistantMember.telegram_id == DEVICE_ID, AssistantMember.brief_city.is_(None))
+                    .values(brief_city=owner.brief_city, brief_lat=owner.brief_lat, brief_lon=owner.brief_lon)
+                )
             await db.commit()
 
     async def serve(self, host: str, port: int) -> None:

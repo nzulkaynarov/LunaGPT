@@ -6,6 +6,7 @@ from a model, so the numbers are the forecast's and not a paraphrase of a search
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime
+from typing import Any
 
 import httpx
 
@@ -122,6 +123,49 @@ async def forecast(lat: float, lon: float, transport: httpx.AsyncBaseTransport |
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
         logger.warning("forecast failed: %s", type(exc).__name__)
         return None
+
+
+async def outlook(
+    lat: float, lon: float, days: int = 3, transport: httpx.AsyncBaseTransport | None = None
+) -> str | None:
+    """The weather now and for the next days, as lines for the chat model; None when the service is down."""
+    params: dict[str, str | float | int] = {
+        "latitude": lat,
+        "longitude": lon,
+        "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
+        "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code",
+        "wind_speed_unit": "ms",
+        "timezone": "auto",
+        "forecast_days": max(1, min(days, 7)),
+    }
+    try:
+        async with httpx.AsyncClient(transport=transport) as http:
+            response = await http.get(FORECAST_URL, params=params, timeout=HTTP_TIMEOUT)
+            response.raise_for_status()
+            data = response.json()
+        now, daily = data["current"], data["daily"]
+        lines = [
+            f"Сейчас {round(now['temperature_2m'])}°, ощущается как {round(now['apparent_temperature'])}°, "
+            f"{_sky(now['weather_code'])}, ветер {round(now['wind_speed_10m'])} м/с."
+        ]
+        for i, day in enumerate(daily["time"]):
+            when = date.fromisoformat(day)
+            chance = daily["precipitation_probability_max"][i]
+            rain = "" if chance is None else f", вероятность осадков {int(chance)}%"
+            lines.append(
+                f"{DAY_NAMES[when.weekday()].capitalize()}, {when.day} {MONTHS[when.month - 1]}: "
+                f"от {round(daily['temperature_2m_min'][i])}° до {round(daily['temperature_2m_max'][i])}°, "
+                f"{_sky(daily['weather_code'][i])}{rain}."
+            )
+        return "\n".join(lines)
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+        logger.warning("weather outlook failed: %s", type(exc).__name__)
+        return None
+
+
+def _sky(code: Any) -> str:
+    """The sky in words, without the emoji that ends each description."""
+    return WEATHER.get(int(code), "").rsplit(" ", 1)[0] or "без описания"
 
 
 def weather_line(city: str, weather: Forecast) -> str:
