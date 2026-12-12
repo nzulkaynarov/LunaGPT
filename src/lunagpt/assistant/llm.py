@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
+from lunagpt.assistant import gateway
 from lunagpt.assistant.audio import decode_voice, is_silent, to_wav
 from lunagpt.config import settings
 
@@ -418,7 +419,7 @@ async def _chat(
     response = await client.post(
         settings.litellm_endpoint,
         json=payload,
-        headers={"Authorization": f"Bearer {settings.litellm_assistant_key}"},
+        headers={"Authorization": f"Bearer {gateway.key()}"},
         timeout=timeout,
     )
     response.raise_for_status()
@@ -445,7 +446,7 @@ async def _stream_chat(
         "POST",
         settings.litellm_endpoint,
         json=body,
-        headers={"Authorization": f"Bearer {settings.litellm_assistant_key}"},
+        headers={"Authorization": f"Bearer {gateway.key()}"},
         timeout=timeout,
     ) as response:
         response.raise_for_status()
@@ -568,7 +569,7 @@ async def embed_text(text: str) -> list[float]:
         response = await client.post(
             settings.litellm_embeddings_endpoint,
             json={"model": "luna-embed", "input": [text]},
-            headers={"Authorization": f"Bearer {settings.litellm_assistant_key}"},
+            headers={"Authorization": f"Bearer {gateway.key()}"},
             timeout=MODEL_TIMEOUT_SECONDS,
         )
     response.raise_for_status()
@@ -615,6 +616,18 @@ async def transcribe_voice(
     except ValueError:
         logger.warning("could not decode a voice note")
         return None
+    return await transcribe_pcm(role, member_id, pcm, on_cost, local_only)
+
+
+async def transcribe_pcm(
+    role: str,
+    member_id: int,
+    pcm: bytes,
+    on_cost: Callable[[float], None] | None = None,
+    local_only: bool = False,
+    client_tag: str = "luna-assistant",
+) -> str | None:
+    """The words in 16 kHz 16-bit mono sound, as transcribe_voice gives them for a voice note."""
     if await asyncio.to_thread(is_silent, pcm):
         return ""
     wav = to_wav(pcm)
@@ -623,7 +636,7 @@ async def transcribe_voice(
         "user_id": f"member:{member_id}",
         "session_id": f"luna:{member_id}",
         "source": "luna_assistant",
-        "tags": ["client:luna-assistant", "feature:stt", f"role:{role}"],
+        "tags": [f"client:{client_tag}", "feature:stt", f"role:{role}"],
     }
     answered = False
     async with httpx.AsyncClient() as client:

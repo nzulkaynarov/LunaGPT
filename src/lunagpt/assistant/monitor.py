@@ -124,7 +124,7 @@ async def send_heartbeats(pi: PiClient, session_factory: async_sessionmaker[Asyn
         try:
             async with session_factory() as db:
                 members = await access.list_members(db)
-            answer = await pi.heartbeat([m.telegram_id for m in members])
+            answer = await pi.heartbeat([m.telegram_id for m in members if not access.is_device(m.telegram_id)])
             apply_owner_settings(answer)
         except (PiUnavailableError, PiConflictError, PiNotFoundError) as exc:
             logger.warning("heartbeat failed: %s", type(exc).__name__)

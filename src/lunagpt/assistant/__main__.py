@@ -19,6 +19,8 @@ from lunagpt.assistant.profile import apply_profile
 from lunagpt.config import settings
 from lunagpt.db import async_session_factory
 from lunagpt.langfuse_api import Langfuse
+from lunagpt.speaker.relay import Relay
+from lunagpt.speaker.server import Speaker
 
 logger = logging.getLogger("lunagpt.assistant")
 
@@ -35,6 +37,8 @@ async def main() -> None:
     # creates there must be writable by that group, or the worker cannot fill a version's folder.
     os.umask(0o002)
     bot = Bot(settings.luna_telegram_bot_token)
+    relay = Relay()
+    bot.session.middleware(relay)  # what Luna "sends" the speaker is said aloud, never sent to Telegram
     me = await bot.get_me()
     await apply_profile(bot)
     pi = PiClient()
@@ -49,7 +53,17 @@ async def main() -> None:
     if resumed:
         logger.info("%d project builds were under way when Luna stopped", resumed)
     logger.info("Luna AI Assistant started as @%s", me.username)
+    jobs = []
+    if settings.speaker_token:
+        speaker = Speaker(
+            bot, luna, async_session_factory, relay,
+            token=settings.speaker_token,
+            key=settings.speaker_gateway_key or settings.litellm_assistant_key,
+            model_path=settings.speaker_vosk_model,
+        )  # fmt: skip
+        jobs.append(supervise("speaker", lambda: speaker.serve(settings.speaker_host, settings.speaker_port)))
     await asyncio.gather(
+        *jobs,
         dispatcher.start_polling(
             bot,
             allowed_updates=["message", "callback_query", "message_reaction", "stopped_message_generation"],
