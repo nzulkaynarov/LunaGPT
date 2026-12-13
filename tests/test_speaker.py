@@ -1,6 +1,7 @@
 """The speaker in the room: its own commands, and Luna's messages to it turned into speech."""
 
 import asyncio
+import contextlib
 import json
 import math
 from array import array
@@ -553,3 +554,26 @@ def test_a_name_heard_unsurely_is_logged_and_not_taken(
     with caplog.at_level("INFO", logger="lunagpt.speaker"):
         assert _quiet(ears, 2.0) is None
     assert not ears.take_wake() and "confidence 0.62" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_held_event_loop_is_logged_with_the_code_holding_it(caplog: pytest.LogCaptureFixture) -> None:
+    """The speaker's line drops when the loop does not answer pings: a stall must name its cause."""
+    import asyncio
+    import time
+
+    from lunagpt.assistant import monitor
+
+    def hold_the_loop() -> None:
+        time.sleep(1.2)  # held past the bar for several of the watchdog's looks
+
+    with caplog.at_level("WARNING", logger="lunagpt.assistant.monitor"):
+        watch = asyncio.create_task(monitor.watch_event_loop(stall_seconds=0.3))
+        await asyncio.sleep(0.3)
+        hold_the_loop()
+        await asyncio.sleep(0.3)
+        watch.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watch
+    assert "has been held for" in caplog.text and "hold_the_loop" in caplog.text
+    assert "was held for" in caplog.text
