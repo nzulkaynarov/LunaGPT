@@ -41,13 +41,11 @@ EMOJI = re.compile("[\U0001f000-\U0001faff\U00002600-\U000027bf\U0001f1e6-\U0001
 MARKUP = re.compile(r"[*_`#>|~]+")
 LINK = re.compile(r"https?://\S+|www\.\S+")
 SPOKEN_LIMIT = 1500
-# How long a chime takes from the server's word to the end of its echo in the microphone: the phone starts it,
-# Bluetooth delays it by a few hundred milliseconds, and its sound comes back over the same line.
-CHIME_SECONDS = 0.9
 NOT_HEARD = "Не расслышала. Повтори, пожалуйста."
 FACE_SECONDS = 60  # how often the phone's screen is told the next thing to ring
 WEATHER_SECONDS = 30 * 60.0
 FACE_TEXT_CHARS = 200
+BYTES_PER_SECOND = 2 * 16_000  # the microphone's line: 16 kHz, 16-bit, mono
 SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 PART_CHARS = 300
 
@@ -104,7 +102,8 @@ class Speaker:
         self._follow_up = False
         self._title = ""
         self._seq = 0
-        self._quiet_until = 0.0  # monotonic time until which the microphone is taken as silent (a chime)
+        self._replying = False  # her answer is still being voiced and sent, piece by piece
+        self._first_voice = 0.0  # monotonic time the first piece of the answer went to the phone
         self._battery: dict[str, Any] = {}  # the phone's last word about its battery
         self._weather = ""
         self._unheard = 0  # requests in a row with no words in them
@@ -217,13 +216,13 @@ class Speaker:
 
     async def _hear(self, pcm: bytes) -> None:
         ears = self._ears
-        if ears is None or self._speaking:
-            return  # her own voice from the loudspeaker is not listened to
-        if time.monotonic() < self._quiet_until:
-            pcm = bytes(len(pcm))  # the chime, ten times louder than a voice, would be heard as the request
+        if ears is None or self._speaking or self._replying:
+            return  # her own voice is not listened to; the phone also sends silence while her sounds play
         heard = await asyncio.to_thread(ears.feed, pcm)
         if ears.take_wake():
-            await self._chime({"type": "wake"})  # the phone turns the music down and chimes
+            await self._send({"type": "wake", "chime": False})  # the phone turns the music down, silently
+        if ears.take_chime():
+            await self._send({"type": "listen"})  # the name came alone: a chime asks for the request
         if heard is not None and not self._busy:
             self._busy = True
             asyncio.create_task(self._serve(heard))
@@ -237,15 +236,10 @@ class Speaker:
         speaking = bool(state.get("speaking"))
         if self._speaking and not speaking and self._ears is not None:
             self._ears.reset()  # what the microphone caught while she spoke is thrown away
-            if self._follow_up:
+            if self._follow_up and not self._replying:  # a pause between two pieces is not the end
                 self._ears.open()
                 self._follow_up = False
         self._speaking = speaking
-
-    async def _chime(self, message: dict[str, Any]) -> None:
-        """A message the phone answers with a chime; the microphone counts as silent until it has played."""
-        self._quiet_until = time.monotonic() + CHIME_SECONDS
-        await self._send(message)
 
     async def _send(self, message: dict[str, Any], sound: bytes | None = None) -> None:
         ws = self._ws
@@ -261,25 +255,26 @@ class Speaker:
     # ---------- a request ----------
 
     async def _serve(self, heard: Heard) -> None:
-        started = time.monotonic()
+        started = words_at = time.monotonic()
+        self._first_voice = 0.0
         try:
             text: str | None = heard.text  # quick words need no transcription
             if not text:
                 sound = await asyncio.to_thread(louder, heard.sound)
-                if not sound and heard.woke and self._ears is not None:
-                    self._ears.open()  # only the name was said: the request is still to come
-                    await self._chime({"type": "listen"})
+                if not sound:
+                    await self._send({"type": "idle"})  # the name and then nothing, or no voice at all
                     return
                 with gateway.using(self._key):
                     text = await transcribe_pcm(
                         DEVICE_ROLE, DEVICE_ID, sound, client_tag="luna-speaker", cloud_first=True
                     )
+            words_at = time.monotonic()
             if text is None:
                 await self._send({"type": "error"})
                 return
             if text.strip() and commands.is_only_name(text) and self._ears is not None:
                 self._ears.open()
-                await self._chime({"type": "listen"})
+                await self._send({"type": "listen"})
                 return
             if not text.strip():
                 # A chime alone left people guessing (2026-12-13). She asks again once: asked twice in a row,
@@ -303,7 +298,15 @@ class Speaker:
             await self._send({"type": "error"})
         finally:
             self._busy = False
-            logger.info("a speaker request took %.1f s", time.monotonic() - started)
+            done = time.monotonic()
+            logger.info(  # where the wait goes: the words, then the first piece of her voice
+                "a speaker request (%s, %.1f s of sound): words in %.1f s, first voice in %s, all in %.1f s",
+                "quick" if heard.text else "named" if heard.woke else "no name",
+                len(heard.sound) / BYTES_PER_SECOND,
+                words_at - started,
+                f"{self._first_voice - started:.1f} s" if self._first_voice else "none",
+                done - started,
+            )
             await self._face()  # a timer just set is on the screen at once
 
     async def _command(self, command: commands.Command) -> None:
@@ -349,17 +352,23 @@ class Speaker:
         sounds = [item.sound for item in heard if item.sound and not text]  # a voice made elsewhere, as it is
         self._follow_up = bool(QUESTION_END.search(text))
         played = 0
-        for sound in sounds:
-            played += await self._play(sound)
-        for words, task in zip(texts, parts, strict=True):
-            spoken = await task
-            if spoken is not None:
-                played += await self._play(spoken.ogg, words)
+        self._replying = True
+        try:
+            for sound in sounds:
+                played += await self._play(sound)
+            for words, task in zip(texts, parts, strict=True):
+                spoken = await task
+                if spoken is not None:
+                    played += await self._play(spoken.ogg, words)
+        finally:
+            self._replying = False
         if not played:
             await self._send({"type": "error" if text else "idle"})
 
     async def _play(self, sound: bytes, words: str = "") -> int:
         """A piece of her voice, with its words for the phone's screen."""
         self._seq += 1
+        if not self._first_voice:
+            self._first_voice = time.monotonic()
         await self._send({"type": "play", "seq": self._seq, "format": "ogg", "text": words}, sound)
         return 1

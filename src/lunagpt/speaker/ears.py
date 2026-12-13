@@ -13,10 +13,13 @@ The few words said many times a day («стоп», «тише», «громче�
 only of them is known the moment Vosk ends the phrase: no wait for the pause, no transcription, no network."""
 
 import json
+import logging
 import math
 from array import array
 from dataclasses import dataclass, field
 from typing import Any
+
+logger = logging.getLogger("lunagpt.speaker")
 
 RATE = 16_000
 SAMPLE_BYTES = 2
@@ -38,6 +41,11 @@ QUICK_QUIET_SECONDS = 0.4  # quiet after quick words that makes them the whole r
 QUICK_TAIL_SECONDS = 0.35  # a voice going on for longer after the quick words is saying something else
 QUICK_MAX_SECONDS = 1.2  # the quick words of one request, first to last
 EDGE_SECONDS = 0.25
+AFTER_NAME_SECONDS = 0.15  # a voice going on longer than this after the name is the request being said
+# Quiet this long after the name, and the name came alone: a chime asks for the request. The pause at the comma
+# of «Луна, дальше» is shorter, and a chime there would cover «дальше»: the phone's microphone is silent while
+# a chime of hers plays.
+ALONE_SECONDS = 0.8
 LEVEL_WINDOW = RATE // 5  # a request's loudness is judged in fifths of a second
 VOICE_RMS = 90  # a fifth of a second quieter than this holds no voice
 TARGET_RMS = 3000  # the level a voice is brought up to, about -21 dBFS
@@ -89,6 +97,7 @@ class _Pending:
     quick_start: float = 0.0  # where the first of them begins and the last ends, in stream seconds
     quick_end: float = 0.0
     other: bool = False  # something else was said in it too
+    chimed: bool = False  # the name came alone and a chime has asked for the request
 
 
 class Ears:
@@ -149,6 +158,18 @@ class Ears:
         if pending is None:
             return None
         last = max(pending.end, self._last_voice)
+        if (
+            pending.woke
+            and not pending.quick
+            and not pending.other
+            and self._last_voice <= pending.end + AFTER_NAME_SECONDS
+        ):
+            # Only the name so far. The request is said after her chime, and the microphone is silent while it
+            # plays: the pause that ends a request has not begun yet.
+            if self.now - pending.end < OPEN_SECONDS:
+                return None
+            self._pending = None
+            return Heard(b"", woke=True)
         if pending.quick and not pending.other:
             # Vosk may end a phrase at a comma and fit «стол какой высоты» to «стоп»: a quick request is one
             # where the voice stops with the quick words, and they are short. The rest is transcribed.
@@ -172,6 +193,23 @@ class Ears:
         woke, self._woke = self._woke, False
         return woke
 
+    def take_chime(self) -> bool:
+        """True once when the name came alone and nothing has been said after it: a chime asks for the request.
+        With the request already being said there is no chime, as it would cover the words."""
+        pending = self._pending
+        if (
+            pending is None
+            or not pending.woke
+            or pending.chimed
+            or pending.quick
+            or pending.other
+            or self._last_voice > pending.end + AFTER_NAME_SECONDS
+            or self.now - pending.end < ALONE_SECONDS
+        ):
+            return False
+        pending.chimed = True
+        return True
+
     def _listen_for_voice(self, pcm: bytes) -> None:
         """Where a voice is, frame by frame: the request ends when the voice stops, whatever the words."""
         self._frames += pcm
@@ -182,6 +220,10 @@ class Ears:
                 continue
             if self._frame_end - self._last_voice > QUIET_BEFORE_SECONDS:
                 self._voice_start = self._frame_end - FRAME_SECONDS
+                pending = self._pending
+                if pending is not None and pending.woke and self._last_voice <= pending.end + AFTER_NAME_SECONDS:
+                    # The first words after a lone name: the wait before them is not part of the request.
+                    pending.start = max(pending.start, self._voice_start - EDGE_SECONDS)
                 if self._pending is None and self._voice_start <= self._open_until:
                     self._pending = _Pending(max(0.0, self._voice_start - EDGE_SECONDS), self._frame_end, woke=False)
                     self._open_until = -1.0
@@ -191,7 +233,10 @@ class Ears:
         pending = self._pending
         if pending is None:
             first = words[0]
-            if first["word"] != WAKE_WORD or float(first.get("conf", 0)) < MIN_CONFIDENCE:
+            if first["word"] != WAKE_WORD:
+                return
+            if float(first.get("conf", 0)) < MIN_CONFIDENCE:
+                logger.info("the name was heard at confidence %.2f, under %.2f", first.get("conf", 0), MIN_CONFIDENCE)
                 return
             after = self._base / RATE + float(first["end"])
             pending = self._pending = _Pending(after, after, woke=True)
