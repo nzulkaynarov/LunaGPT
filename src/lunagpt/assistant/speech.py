@@ -6,6 +6,7 @@ voice model stands in when the main one fails, and with neither the text reply s
 import io
 import logging
 import re
+import time
 import uuid
 import wave
 from dataclasses import dataclass
@@ -23,6 +24,10 @@ VOICE_MODELS = ("luna-voice", "luna-voice-lite")
 FAST_VOICE_MODELS = ("luna-voice-lite", "luna-voice")
 VOICE_NAME = "Capella"  # the owner's choice on 2026-11-13; it reads Russian and English
 SPEECH_TIMEOUT_SECONDS = 90.0
+# At the speaker someone stands waiting: on 2026-12-13 a piece of an answer took 65 s to be voiced, and the
+# line to the phone dropped meanwhile. A slow model gives way to the next one, then to an error chime.
+FAST_SPEECH_TIMEOUT_SECONDS = 10.0
+SLOW_SPEECH_SECONDS = 6.0
 MAX_SPOKEN_CHARS = 3000  # about three and a half minutes, enough for a bedtime story
 # Links, code, tables and formulas make no sense read aloud, so those replies stay text only.
 NOT_SPEAKABLE = re.compile(r"https?://|www\.|```|\$\$|\\\(|\\\[|^\s*\|", re.MULTILINE)
@@ -151,9 +156,12 @@ def from_wav(data: bytes) -> SpokenReply:
     return SpokenReply(encode_voice(pcm, rate), max(1, round(len(pcm) / SAMPLE_BYTES / rate)))
 
 
-async def _synthesize(text: str, models: tuple[str, ...] = VOICE_MODELS) -> SpokenReply:
+async def _synthesize(
+    text: str, models: tuple[str, ...] = VOICE_MODELS, timeout: float = SPEECH_TIMEOUT_SECONDS
+) -> SpokenReply:
     async with httpx.AsyncClient() as client:
         for model in models:
+            started = time.monotonic()
             try:
                 response = await client.post(
                     speech_endpoint(),
@@ -174,12 +182,17 @@ async def _synthesize(text: str, models: tuple[str, ...] = VOICE_MODELS) -> Spok
                         "X-Luna-Client": "luna-assistant",
                         "X-Luna-Feature": "voice-reply",
                     },
-                    timeout=SPEECH_TIMEOUT_SECONDS,
+                    timeout=timeout,
                 )
                 response.raise_for_status()
-                return from_wav(response.content)
+                spoken = from_wav(response.content)
+                if (took := time.monotonic() - started) > SLOW_SPEECH_SECONDS:
+                    logger.warning("voice model %s took %.1f s for %d characters", model, took, len(text))
+                return spoken
             except (httpx.HTTPError, ValueError, wave.Error, EOFError) as exc:
-                logger.warning("voice model %s failed: %s", model, type(exc).__name__)
+                logger.warning(
+                    "voice model %s failed after %.1f s: %s", model, time.monotonic() - started, type(exc).__name__
+                )
     raise RuntimeError("no voice model answered")
 
 
@@ -190,7 +203,9 @@ async def speak_reply(reply: str, fast: bool = False) -> SpokenReply | None:
     if text is None:
         return None
     try:
-        return await _synthesize(text, FAST_VOICE_MODELS if fast else VOICE_MODELS)
+        if fast:
+            return await _synthesize(text, FAST_VOICE_MODELS, FAST_SPEECH_TIMEOUT_SECONDS)
+        return await _synthesize(text, VOICE_MODELS)
     except Exception:
         logger.warning("could not voice a reply", exc_info=True)
         return None

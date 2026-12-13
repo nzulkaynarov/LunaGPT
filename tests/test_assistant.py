@@ -381,6 +381,26 @@ async def test_gemini_speaks_and_the_lighter_voice_stands_in(monkeypatch: pytest
     assert asked[0]["input"] == "Привет! Завтра прохладно."
 
 
+@pytest.mark.asyncio
+async def test_at_the_speaker_a_slow_voice_gives_way_after_seconds_not_a_minute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pcm = array("h", (int(8000 * math.sin(i * 0.1)) for i in range(24_000))).tobytes()
+    waits: list[tuple[str, float]] = []
+
+    async def post(_self: Any, url: str, json: dict[str, Any], timeout: float, **_kwargs: Any) -> httpx.Response:
+        waits.append((json["model"], timeout))
+        if json["model"] == "luna-voice-lite":
+            raise httpx.ReadTimeout("slow", request=httpx.Request("POST", url))
+        return httpx.Response(200, content=_wav(pcm), request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    assert await speech.speak_reply("Плюс два, ясно.", fast=True) is not None
+    limit = speech.FAST_SPEECH_TIMEOUT_SECONDS
+    assert waits == [("luna-voice-lite", limit), ("luna-voice", limit)]
+    assert speech.FAST_SPEECH_TIMEOUT_SECONDS <= 15 < speech.SPEECH_TIMEOUT_SECONDS  # a voice note may wait
+
+
 def test_a_wav_wrapped_in_a_wav_loses_its_header_and_provenance_bytes() -> None:
     pcm = array("h", (int(8000 * math.sin(i * 0.1)) for i in range(24_000))).tobytes()
     inner = _wav(pcm) + b"C2PA" + (7_655).to_bytes(4, "little") + b"\x7f" * 7_655 + b"\0"

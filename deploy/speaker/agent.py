@@ -48,6 +48,8 @@ LIGHT_SECONDS = 30
 # after mpv returned (measured 2026-12-13). Her own sound must not reach Luna's ears, so the microphone is
 # sent as silence while anything of hers plays and for this long after.
 ECHO_TAIL_SECONDS = 0.5
+TICK_SECONDS = 0.5
+STALL_SECONDS = 2.0  # the event loop held this long is logged
 LIGHT_SENSOR = "Ambient Light Sensor Non-wakeup"
 NIGHT_LUX, DAY_LUX = 3.0, 8.0  # the room is dark below the first and light again above the second
 
@@ -451,16 +453,24 @@ class Speaker:
                             await self.handle(header, frame)
                             header = None
             except (OSError, ConnectionClosed) as exc:
-                log.warning("the line to Luna is down: %s", type(exc).__name__)
+                log.warning("the line to Luna is down: %s: %s", type(exc).__name__, exc)
             self.ws = None
             await self.face.show(online=False, mode="idle")
             await asyncio.sleep(RETRY_SECONDS[min(attempt, len(RETRY_SECONDS) - 1)])
             attempt += 1
 
+    async def watch_loop(self) -> None:
+        """Log when this phone's own event loop was held: the line drops when pings go unanswered for 20 s."""
+        while True:
+            before = time.monotonic()
+            await asyncio.sleep(TICK_SECONDS)
+            if (late := time.monotonic() - before - TICK_SECONDS) >= STALL_SECONDS:
+                log.warning("the event loop was held for %.1f s", late)
+
     async def run(self) -> None:
         await asyncio.gather(
             self.line(), self.microphone(), self.voice(), self.titles(), self.health(),
-            self.face.serve(), self.face.light(),
+            self.face.serve(), self.face.light(), self.watch_loop(),
         )  # fmt: skip
 
 

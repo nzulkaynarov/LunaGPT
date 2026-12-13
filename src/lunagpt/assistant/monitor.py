@@ -2,6 +2,10 @@
 
 import asyncio
 import logging
+import sys
+import threading
+import time
+import traceback
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -23,6 +27,10 @@ HEARTBEAT_INTERVAL_SECONDS = 30
 FAMILY_SYNC_INTERVAL_SECONDS = 300
 FAILURES_BEFORE_ALERT = 3
 RESTART_DELAY_SECONDS = 30
+# The speaker's line drops when the event loop does not answer its pings for 20 s. A stall this long is
+# logged with the code that held the loop, so the next one names its cause.
+STALL_SECONDS = 2.0
+TICK_SECONDS = 0.25
 PI_DOWN_TEXT = "⚠️ HomeSec на Raspberry Pi не отвечает. Команды сети могут быть недоступны. Luna работает."
 PI_UP_TEXT = "✅ HomeSec на Raspberry Pi снова на связи."
 
@@ -149,3 +157,33 @@ async def supervise(
         except Exception:
             logger.exception("background job %s failed; starting it again in %ss", name, restart_delay)
         await asyncio.sleep(restart_delay)
+
+
+async def watch_event_loop(stall_seconds: float = STALL_SECONDS) -> None:
+    """Log when the event loop is held: a thread notices the missing ticks and records what the loop runs."""
+    loop_thread = threading.get_ident()
+    tick = [time.monotonic()]
+    stop = threading.Event()
+
+    def watch() -> None:
+        reported = 0.0
+        while not stop.wait(TICK_SECONDS):
+            stuck = time.monotonic() - tick[0]
+            if stuck < stall_seconds or tick[0] == reported:
+                continue
+            reported = tick[0]
+            frame = sys._current_frames().get(loop_thread)
+            where = "".join(traceback.format_stack(frame, limit=12)) if frame is not None else "unknown"
+            logger.warning("the event loop has been held for %.1f s, in:\n%s", stuck, where)
+
+    thread = threading.Thread(target=watch, name="loop-watchdog", daemon=True)
+    thread.start()
+    try:
+        while True:
+            before = time.monotonic()
+            await asyncio.sleep(TICK_SECONDS)
+            tick[0] = now = time.monotonic()
+            if now - before - TICK_SECONDS >= stall_seconds:
+                logger.warning("the event loop was held for %.1f s", now - before - TICK_SECONDS)
+    finally:
+        stop.set()

@@ -13,7 +13,7 @@ from lunagpt.assistant.internet_desk import watch_time_requests
 from lunagpt.assistant.llm import generate_quiz, generate_reply
 from lunagpt.assistant.memories import Memory
 from lunagpt.assistant.model_health import ModelHealth
-from lunagpt.assistant.monitor import send_heartbeats, supervise, watch_family, watch_pi
+from lunagpt.assistant.monitor import send_heartbeats, supervise, watch_event_loop, watch_family, watch_pi
 from lunagpt.assistant.pi_client import PiClient
 from lunagpt.assistant.profile import apply_profile
 from lunagpt.config import settings
@@ -73,6 +73,7 @@ async def main() -> None:
         ),
         supervise("pi", lambda: watch_pi(bot, pi, async_session_factory)),
         supervise("heartbeats", lambda: send_heartbeats(pi, async_session_factory, speaker_health)),
+        supervise("event loop", watch_event_loop),
         supervise("family", lambda: watch_family(bot, pi, async_session_factory)),
         supervise("time requests", lambda: watch_time_requests(bot, pi, async_session_factory)),
         supervise("reminders", luna.reminders.watch),
