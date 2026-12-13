@@ -1,5 +1,6 @@
 """The speaker in the room: its own commands, and Luna's messages to it turned into speech."""
 
+import asyncio
 import json
 import math
 from array import array
@@ -295,3 +296,37 @@ async def test_quick_words_are_carried_out_without_a_transcription(monkeypatch: 
     await speaker._serve(Heard(b"", True, "тише"))
     transcribe.assert_not_awaited()
     assert sent == [{"type": "control", "action": "quieter", "value": ""}]
+
+
+def test_the_speaker_tells_the_owners_screen_how_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    speaker, _, _ = _speaker(monkeypatch)
+    assert speaker.health() == {"online": False}
+    speaker._ws = MagicMock(closed=False)
+    speaker._state({"type": "state", "speaking": False, "battery": {"pct": 92, "c": 26.7, "plugged": True}})
+    assert speaker.health() == {"online": True, "battery_pct": 92, "battery_c": 26.7, "plugged": True}
+    speaker._state({"type": "state", "speaking": False})  # an older phone agent says nothing of the battery
+    assert speaker.health()["battery_pct"] == 92
+    speaker._ws = MagicMock(closed=True)
+    assert speaker.health() == {"online": False}  # a battery reading from before the line broke is not news
+
+
+@pytest.mark.asyncio
+async def test_the_heartbeat_carries_the_speaker_only_where_there_is_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lunagpt.assistant import monitor
+
+    sent: list[tuple[list[int], dict[str, Any] | None]] = []
+
+    class Pi:
+        async def heartbeat(self, people: list[int], speaker: dict[str, Any] | None = None) -> dict[str, Any]:
+            sent.append((people, speaker))
+            raise asyncio.CancelledError  # one beat is enough
+
+    members = [MagicMock(telegram_id=7), MagicMock(telegram_id=-101)]
+    monkeypatch.setattr(access, "list_members", AsyncMock(return_value=members))
+    sessions = MagicMock()
+    sessions.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
+    sessions.return_value.__aexit__ = AsyncMock(return_value=False)
+    for health in (None, lambda: {"online": True, "battery_pct": 92}):
+        with pytest.raises(asyncio.CancelledError):
+            await monitor.send_heartbeats(cast(Any, Pi()), sessions, health)
+    assert sent == [([7], None), ([7], {"online": True, "battery_pct": 92})]
