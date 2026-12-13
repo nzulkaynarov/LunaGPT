@@ -7,16 +7,22 @@ three phrases starting with «Луна» woke it, three with the moon in them di
 
 With a grammar of one name the rest of a request is no words to Vosk, so where a request ends is told by
 webrtcvad: when the voice has been quiet for JOIN_SECONDS. A person who stops to think for less goes on
-in the same request."""
+in the same request.
+
+The few words said many times a day («стоп», «тише», «громче») are in the grammar too. A request made
+only of them is known the moment Vosk ends the phrase: no wait for the pause, no transcription, no network."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 RATE = 16_000
 SAMPLE_BYTES = 2
 WAKE_WORD = "луна"
-GRAMMAR = ["луна", "лунный", "лунная", "лунное", "лунные", "луну", "луной", "луне", "луны", "лун", "[unk]"]
+LOOK_ALIKES = ["лунный", "лунная", "лунное", "лунные", "луну", "луной", "луне", "луны", "лун"]
+# Each is a whole command to commands.parse; with any other word beside them the request is transcribed.
+QUICK_WORDS = frozenset({"стоп", "хватит", "тише", "потише", "громче", "погромче", "пауза", "дальше", "продолжай"})
+GRAMMAR = [WAKE_WORD, *LOOK_ALIKES, *sorted(QUICK_WORDS), "[unk]"]
 MIN_CONFIDENCE = 0.85
 JOIN_SECONDS = 1.0  # a pause shorter than this inside a request does not end it
 OPEN_SECONDS = 6.0  # after a bare «Луна» or a question of hers, the next phrase needs no name
@@ -26,6 +32,9 @@ FRAME_SECONDS = 0.03
 FRAME_BYTES = int(RATE * FRAME_SECONDS) * SAMPLE_BYTES
 QUIET_BEFORE_SECONDS = 0.3  # a voice after this much quiet starts a new phrase
 MAX_REQUEST_SECONDS = 20.0
+QUICK_QUIET_SECONDS = 0.4  # quiet after quick words that makes them the whole request
+QUICK_TAIL_SECONDS = 0.35  # a voice going on for longer after the quick words is saying something else
+QUICK_MAX_SECONDS = 1.2  # the quick words of one request, first to last
 EDGE_SECONDS = 0.25  # sound kept around the words, so the first and last sounds are not cut
 
 
@@ -41,6 +50,7 @@ class Heard:
 
     sound: bytes
     woke: bool  # the name was said; False for a follow-up heard while listening was open
+    text: str = ""  # the request's words when all of them were quick ones; else it is to be transcribed
 
 
 @dataclass
@@ -48,6 +58,10 @@ class _Pending:
     start: float  # seconds of the stream where the request's sound begins
     end: float
     woke: bool
+    quick: list[str] = field(default_factory=list)  # the quick words heard in it so far
+    quick_start: float = 0.0  # where the first of them begins and the last ends, in stream seconds
+    quick_end: float = 0.0
+    other: bool = False  # something else was said in it too
 
 
 class Ears:
@@ -108,6 +122,17 @@ class Ears:
         if pending is None:
             return None
         last = max(pending.end, self._last_voice)
+        if pending.quick and not pending.other:
+            # Vosk may end a phrase at a comma and fit «стол какой высоты» to «стоп»: a quick request is one
+            # where the voice stops with the quick words, and they are short. The rest is transcribed.
+            if (
+                last - pending.quick_end > QUICK_TAIL_SECONDS
+                or pending.quick_end - pending.quick_start > QUICK_MAX_SECONDS
+            ):
+                pending.other = True
+            elif self.now - last >= QUICK_QUIET_SECONDS:
+                self._pending = None
+                return Heard(b"", pending.woke, " ".join(pending.quick))
         # Music or a television never lets the voice stop; a request is cut at its longest instead.
         too_long = self.now - pending.start >= MAX_REQUEST_SECONDS
         if not too_long and self.now - last < JOIN_SECONDS:
@@ -136,15 +161,27 @@ class Ears:
             self._last_voice = self._frame_end
 
     def _phrase(self, words: list[dict[str, Any]]) -> None:
-        first = words[0]
-        if self._pending is not None or first["word"] != WAKE_WORD:
-            return
-        if float(first.get("conf", 0)) < MIN_CONFIDENCE:
-            return
-        after = self._base / RATE + float(first["end"])
-        self._pending = _Pending(after, after, woke=True)
-        self._open_until = -1.0
-        self._woke = True
+        pending = self._pending
+        if pending is None:
+            first = words[0]
+            if first["word"] != WAKE_WORD or float(first.get("conf", 0)) < MIN_CONFIDENCE:
+                return
+            after = self._base / RATE + float(first["end"])
+            pending = self._pending = _Pending(after, after, woke=True)
+            self._open_until = -1.0
+            self._woke = True
+            words = words[1:]
+        for word in words:
+            start, end = (self._base / RATE + float(word.get(edge, 0)) for edge in ("start", "end"))
+            if end <= pending.start:
+                continue  # said before the request began
+            if word["word"] in QUICK_WORDS and float(word.get("conf", 0)) >= MIN_CONFIDENCE:
+                if not pending.quick:
+                    pending.quick_start = start
+                pending.quick.append(word["word"])
+                pending.quick_end = end
+            else:
+                pending.other = True
 
     def _sound(self, start: float, end: float) -> bytes:
         first = max(int(start * RATE), self._buffer_start)

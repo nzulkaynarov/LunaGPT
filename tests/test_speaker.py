@@ -1,5 +1,6 @@
 """The speaker in the room: its own commands, and Luna's messages to it turned into speech."""
 
+import json
 import math
 from array import array
 from typing import Any, cast
@@ -15,6 +16,7 @@ from lunagpt.assistant import access, gateway, llm, speech
 from lunagpt.assistant.llm import ReplyOptions
 from lunagpt.assistant.telegram import send_model_reply
 from lunagpt.speaker import commands
+from lunagpt.speaker.ears import Ears, Heard
 from lunagpt.speaker.relay import Relay, Said
 from lunagpt.speaker.server import PART_CHARS, for_speech, parts_of
 
@@ -203,7 +205,6 @@ async def test_the_chime_is_not_heard_as_the_request(monkeypatch: pytest.MonkeyP
 @pytest.mark.asyncio
 async def test_a_request_without_words_is_asked_again_aloud(monkeypatch: pytest.MonkeyPatch) -> None:
     from lunagpt.speaker import server
-    from lunagpt.speaker.ears import Heard
 
     speaker, sent, said = _speaker(monkeypatch)
     monkeypatch.setattr(server, "transcribe_pcm", AsyncMock(return_value=""))
@@ -218,3 +219,79 @@ def test_a_model_repeating_its_instructions_is_not_a_transcript() -> None:
     assert not llm._is_transcript("Follow these specific instructions for formatting the answer: Only output")
     assert not llm._is_transcript("00:01") and not llm._is_transcript("77501")
     assert llm._is_transcript("сколько будет 7 на 8")
+
+
+class _Recognizer:
+    """Vosk, scripted: it ends a phrase with the given words on the next piece of sound."""
+
+    def __init__(self) -> None:
+        self.words: list[dict[str, Any]] = []
+
+    def AcceptWaveform(self, _pcm: bytes) -> bool:  # noqa: N802 - Vosk's name
+        return bool(self.words)
+
+    def Result(self) -> str:  # noqa: N802 - Vosk's name
+        words, self.words = self.words, []
+        return json.dumps({"result": words})
+
+
+def _word(word: str, start: float, end: float, conf: float = 1.0) -> dict[str, Any]:
+    return {"word": word, "start": start, "end": end, "conf": conf}
+
+
+def _ears(monkeypatch: pytest.MonkeyPatch) -> tuple[Ears, _Recognizer]:
+    recognizer = _Recognizer()
+    monkeypatch.setattr(Ears, "_new_recognizer", lambda self: recognizer)
+    return Ears(None), recognizer
+
+
+def _quiet(ears: Ears, seconds: float) -> Heard | None:
+    heard = None
+    for _ in range(round(seconds / 0.1)):
+        heard = heard or ears.feed(bytes(3200))
+    return heard
+
+
+def test_a_quick_word_after_the_name_is_the_request_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    ears, recognizer = _ears(monkeypatch)
+    assert _quiet(ears, 1.5) is None
+    recognizer.words = [_word("луна", 0.2, 0.6), _word("стоп", 0.8, 1.1)]
+    heard = _quiet(ears, 0.5)
+    assert heard == Heard(b"", True, "стоп") and ears.take_wake()
+    assert commands.parse(heard.text) == commands.Command("stop")
+
+
+def test_quick_words_with_more_said_are_transcribed(monkeypatch: pytest.MonkeyPatch) -> None:
+    ears, recognizer = _ears(monkeypatch)
+    _quiet(ears, 3.0)
+    # «Луна, дальше расскажи про космос»: Vosk ended the phrase at the comma, the voice went on
+    recognizer.words = [_word("луна", 0.2, 0.6), _word("дальше", 0.8, 1.2)]
+    ears._last_voice = 2.6
+    heard = _quiet(ears, 2.0)
+    assert heard is not None and heard.text == "" and heard.woke and heard.sound
+    # a word that is not a quick one beside it
+    at = ears.now
+    recognizer.words = [
+        _word("луна", at - 1.2, at - 0.9),
+        _word("стоп", at - 0.8, at - 0.5),
+        _word("[unk]", at - 0.5, at),
+    ]
+    heard = _quiet(ears, 2.0)
+    assert heard is not None and heard.text == ""
+    # a quick word heard unclearly
+    at = ears.now
+    recognizer.words = [_word("луна", at - 0.9, at - 0.6), _word("тише", at - 0.5, at - 0.2, conf=0.5)]
+    heard = _quiet(ears, 2.0)
+    assert heard is not None and heard.text == ""
+
+
+@pytest.mark.asyncio
+async def test_quick_words_are_carried_out_without_a_transcription(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lunagpt.speaker import server
+
+    speaker, sent, _ = _speaker(monkeypatch)
+    transcribe = AsyncMock()
+    monkeypatch.setattr(server, "transcribe_pcm", transcribe)
+    await speaker._serve(Heard(b"", True, "тише"))
+    transcribe.assert_not_awaited()
+    assert sent == [{"type": "control", "action": "quieter", "value": ""}]
