@@ -13,6 +13,8 @@ The few words said many times a day («стоп», «тише», «громче�
 only of them is known the moment Vosk ends the phrase: no wait for the pause, no transcription, no network."""
 
 import json
+import math
+from array import array
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -35,7 +37,32 @@ MAX_REQUEST_SECONDS = 20.0
 QUICK_QUIET_SECONDS = 0.4  # quiet after quick words that makes them the whole request
 QUICK_TAIL_SECONDS = 0.35  # a voice going on for longer after the quick words is saying something else
 QUICK_MAX_SECONDS = 1.2  # the quick words of one request, first to last
-EDGE_SECONDS = 0.25  # sound kept around the words, so the first and last sounds are not cut
+EDGE_SECONDS = 0.25
+LEVEL_WINDOW = RATE // 5  # a request's loudness is judged in fifths of a second
+VOICE_RMS = 90  # a fifth of a second quieter than this holds no voice
+TARGET_RMS = 3000  # the level a voice is brought up to, about -21 dBFS
+MAX_GAIN = 30.0  # sound kept around the words, so the first and last sounds are not cut
+
+
+def louder(pcm: bytes) -> bytes:
+    """A request from across the room, brought up to the level of a voice at a microphone; empty when there is
+    no voice in it at all.
+
+    Measured in the owner's room on 2026-12-13: a voice at two metres comes in at an RMS of 200-500 and the
+    quiet room at 25-55, where a Telegram voice note is in the thousands. Unchanged, such a request was taken
+    for silence and never transcribed."""
+    samples = array("h", pcm)
+    levels = []
+    for start in range(0, len(samples) - LEVEL_WINDOW + 1, LEVEL_WINDOW):
+        window = samples[start : start + LEVEL_WINDOW]
+        levels.append(math.sqrt(sum(s * s for s in window) / LEVEL_WINDOW))
+    voiced = sorted(level for level in levels if level >= VOICE_RMS)
+    if not voiced:
+        return b""
+    gain = min(MAX_GAIN, TARGET_RMS / voiced[len(voiced) // 2])  # by the middle one: a clap must not set it
+    if gain <= 1.0:
+        return pcm
+    return array("h", (max(-32767, min(32767, int(s * gain))) for s in samples)).tobytes()
 
 
 def _vad() -> Any:

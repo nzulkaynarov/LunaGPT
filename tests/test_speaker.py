@@ -13,11 +13,11 @@ from aiogram.methods import SendMessage
 from aiogram.methods.base import Response
 from aiogram.types import BufferedInputFile, Message
 
-from lunagpt.assistant import access, gateway, llm, speech
+from lunagpt.assistant import access, audio, gateway, llm, speech
 from lunagpt.assistant.llm import ReplyOptions
 from lunagpt.assistant.telegram import send_model_reply
 from lunagpt.speaker import commands
-from lunagpt.speaker.ears import Ears, Heard
+from lunagpt.speaker.ears import Ears, Heard, louder
 from lunagpt.speaker.relay import Relay, Said
 from lunagpt.speaker.server import PART_CHARS, for_speech, parts_of
 
@@ -392,3 +392,56 @@ async def test_the_weather_this_minute_is_a_few_words() -> None:
 
     assert await brief.current(41.3, 69.2, httpx.MockTransport(handler)) == "4°, переменная облачность"
     assert await brief.current(1.0, 1.0, httpx.MockTransport(lambda request: httpx.Response(500))) is None
+
+
+def _tone(rms: float, seconds: float) -> bytes:
+    peak = rms * math.sqrt(2)
+    return array("h", (int(peak * math.sin(i * 0.3)) for i in range(int(16_000 * seconds)))).tobytes()
+
+
+def _rms(pcm: bytes) -> float:
+    samples = array("h", pcm)
+    return math.sqrt(sum(s * s for s in samples) / len(samples))
+
+
+def test_a_voice_from_across_the_room_is_brought_up_and_a_quiet_room_is_nothing() -> None:
+    room = _tone(40, 1.0)  # the room with nobody talking, as measured
+    voice = _tone(300, 1.5)  # a voice at two metres
+    request = room + voice + room
+    assert _rms(request) < 250  # as it comes, it is near what a voice note's check calls silence (100)
+    raised = louder(request)
+    assert len(raised) == len(request) and 2000 < _rms(raised[len(room) : len(room) + len(voice)]) < 4000
+    assert not audio.is_silent(raised)
+    assert louder(room) == b"" and louder(b"") == b""
+    clap = _tone(300, 1.5) + _tone(9000, 0.2) + _tone(300, 0.6)  # one loud moment does not keep the voice down
+    assert _rms(louder(clap)[:16_000]) > 2000
+    near = _tone(5000, 1.0)
+    assert louder(near) == near  # already loud enough: left as it is
+
+
+@pytest.mark.asyncio
+async def test_only_the_name_opens_listening_and_is_never_not_heard(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lunagpt.speaker import server
+
+    speaker, sent, said = _speaker(monkeypatch)
+    transcribe = AsyncMock(return_value="")
+    monkeypatch.setattr(server, "transcribe_pcm", transcribe)
+    await speaker._serve(Heard(_tone(40, 0.3), woke=True))  # «Луна» and a pause: the room's quiet after the name
+    assert sent == [{"type": "listen"}] and speaker._ears.opened == 1 and said == []
+    transcribe.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_she_asks_again_once_then_stops_listening_to_the_room(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lunagpt.speaker import server
+
+    speaker, sent, said = _speaker(monkeypatch)
+    monkeypatch.setattr(server, "transcribe_pcm", AsyncMock(return_value=""))
+    await speaker._serve(Heard(_tone(300, 1.0), woke=False))
+    assert len(said) == 1 and speaker._follow_up
+    speaker._follow_up = False
+    await speaker._serve(Heard(_tone(300, 1.0), woke=False))
+    assert len(said) == 1 and not speaker._follow_up and sent[-1] == {"type": "idle"}
+    monkeypatch.setattr(server, "transcribe_pcm", AsyncMock(return_value="тише"))
+    await speaker._serve(Heard(_tone(300, 1.0), woke=True))
+    assert speaker._unheard == 0
