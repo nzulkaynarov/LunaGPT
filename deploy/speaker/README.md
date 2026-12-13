@@ -19,6 +19,14 @@ phone (Termux)                                   luna-assistant (home server)
 - Its model calls spend their own gateway key (`SPEAKER_GATEWAY_KEY`), not the family's.
 - Its city for the weather is the owner's until it has its own.
 
+- The words said many times a day («стоп», «тише», «громче», «пауза», «дальше») are in the Vosk grammar: a
+  request made only of them is carried out at once, with no transcription.
+- The phone's screen is Luna's face (`face.html`, served by the agent on the phone only, port 8377): the clock,
+  the weather, the next timer, that she is listening or thinking, what she heard and what she says. A tap stops
+  her voice. The first tap also keeps the screen from going dark. In a dark room only a dim clock is left.
+- The phone's battery and whether the speaker is on the line go to HomeSec in Luna's heartbeat; the owner sees
+  them in «🖥 Сервер» and is told of a hot battery, a fallen charger or a silent speaker.
+
 ## Server
 
 `.env`: `SPEAKER_TOKEN` (any long random string) and `SPEAKER_GATEWAY_KEY` (a gateway key with the
@@ -39,7 +47,7 @@ Termux, Termux:API and Termux:Boot from F-Droid; Termux allowed the microphone; 
 all three; the Bluetooth speaker paired and the phone on a charger. Then from this folder:
 
 ```
-scp agent.py install.sh luna-speaker:luna-speaker-src/
+scp agent.py face.html install.sh luna-speaker:luna-speaker-src/
 ssh luna-speaker 'cd luna-speaker-src && LUNA_SPEAKER_URL=ws://<server>:8765/speaker LUNA_SPEAKER_TOKEN=... bash install.sh'
 ```
 

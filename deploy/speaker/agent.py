@@ -5,6 +5,9 @@ It keeps one WebSocket open to Luna on the home server and sends the microphone 
 to do: play her answer, start music, turn the volume, stop. Music and answers play through mpv to the
 phone's output, which Android sends on to the paired Bluetooth speaker.
 
+The phone's screen is Luna's face: a page served here, on the phone only (face.html), shows the clock, that
+she is listening or thinking, what she heard and what she says; a tap on it stops her voice.
+
 Nothing is stored here: answers are played from a temporary file and removed. Runs as a termux-services
 service (install.sh); the server address and the token are in ~/.config/luna-speaker/."""
 
@@ -20,7 +23,10 @@ from pathlib import Path
 from typing import Any
 
 from websockets.asyncio.client import ClientConnection, connect
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosed
+from websockets.http11 import Request, Response
 
 HOME = Path.home()
 CONFIG = HOME / ".config" / "luna-speaker"
@@ -32,6 +38,12 @@ DUCKED, FULL = 20, 100  # music volume while Luna listens or talks, and otherwis
 STEP = 2  # of Android's 15 media volume steps per «громче» / «тише»
 RETRY_SECONDS = (1, 2, 5, 10, 30)
 BATTERY_SECONDS = 60
+FACE_FILE = Path(__file__).with_name("face.html")
+FACE_PORT = 8377  # the screen's page, on the phone only
+FACE_OPEN_SECONDS = 20  # with no page showing this long after the start, the browser is opened on it
+LIGHT_SECONDS = 30
+LIGHT_SENSOR = "Ambient Light Sensor Non-wakeup"
+NIGHT_LUX, DAY_LUX = 3.0, 8.0  # the room is dark below the first and light again above the second
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("luna-speaker")
@@ -147,6 +159,77 @@ def battery() -> dict[str, Any]:
     return found
 
 
+def room_light() -> float | None:
+    """How light the room is, in lux, from the phone's sensor; None when it gave no reading."""
+    try:
+        reading = json.loads(_run("termux-sensor", "-s", LIGHT_SENSOR, "-n", "1", timeout=10) or "{}")
+        return float(next(iter(reading.values()))["values"][0])
+    except (ValueError, StopIteration, KeyError, IndexError, TypeError):
+        return None
+
+
+class Face:
+    """The phone's screen: a page served here, on the phone only, and told what to show."""
+
+    def __init__(self) -> None:
+        self.showing: dict[str, Any] = {
+            "mode": "idle", "heard": "", "text": "", "title": "", "weather": "", "next": None,
+            "night": False, "online": False,
+        }  # fmt: skip
+        self.pages: set[ServerConnection] = set()
+        self.on_tap: Any = None
+
+    async def show(self, **changes: Any) -> None:
+        if all(self.showing.get(key) == value for key, value in changes.items()):
+            return
+        self.showing.update(changes)
+        frame = json.dumps(self.showing, ensure_ascii=False)
+        for page in list(self.pages):
+            with contextlib.suppress(ConnectionClosed):
+                await page.send(frame)
+
+    def _http(self, connection: ServerConnection, request: Request) -> Response | None:
+        if request.path == "/ws":
+            return None  # the page's own line
+        if request.path != "/":
+            return connection.respond(404, "not here\n")
+        try:
+            body = FACE_FILE.read_bytes()
+        except OSError:
+            return connection.respond(500, "face.html is missing\n")
+        headers = Headers(
+            {"Content-Type": "text/html; charset=utf-8", "Content-Length": str(len(body)), "Cache-Control": "no-store"}
+        )
+        return Response(200, "OK", headers, body)
+
+    async def _page(self, page: ServerConnection) -> None:
+        self.pages.add(page)
+        try:
+            await page.send(json.dumps(self.showing, ensure_ascii=False))
+            async for frame in page:
+                if isinstance(frame, str) and json.loads(frame).get("type") == "tap" and self.on_tap is not None:
+                    await self.on_tap()
+        except (ConnectionClosed, ValueError):
+            pass
+        finally:
+            self.pages.discard(page)
+
+    async def serve(self) -> None:
+        async with serve(self._page, "127.0.0.1", FACE_PORT, process_request=self._http):
+            await asyncio.sleep(FACE_OPEN_SECONDS)
+            if not self.pages:  # after a restart of the agent the page that was open comes back by itself
+                await asyncio.to_thread(_run, "termux-open-url", f"http://127.0.0.1:{FACE_PORT}/")
+            await asyncio.Future()
+
+    async def light(self) -> None:
+        """Night on the screen when the room is dark, with a gap between the two marks so it does not flicker."""
+        while True:
+            lux = await asyncio.to_thread(room_light)
+            if lux is not None and (lux < NIGHT_LUX or lux > DAY_LUX):
+                await self.show(night=lux < NIGHT_LUX)
+            await asyncio.sleep(LIGHT_SECONDS)
+
+
 def set_media_volume(level: int) -> None:
     _run("termux-volume", "music", str(max(0, min(15, level))))
 
@@ -157,8 +240,12 @@ class Speaker:
         self.music = Music()
         self.speaking = False
         self.ws: ClientConnection | None = None
-        self.replies: asyncio.Queue[bytes] = asyncio.Queue()
+        self.replies: asyncio.Queue[tuple[bytes, str]] = asyncio.Queue()
         self.battery: dict[str, Any] = {}
+        self.face = Face()
+        self.face.on_tap = self.hush
+        self.saying: asyncio.subprocess.Process | None = None
+        self.said = ""  # the words of the answer being spoken, for the screen
 
     async def state(self) -> None:
         if self.ws is None:
@@ -213,42 +300,63 @@ class Speaker:
     async def voice(self) -> None:
         """Luna's answers, one after another, with the music turned down under them."""
         while True:
-            sound = await self.replies.get()
+            sound, words = await self.replies.get()
             self.speaking = True
             await self.state()
             await self.music.volume(DUCKED)
+            self.said = f"{self.said} {words}".strip()
+            await self.face.show(mode="speaking", text=self.said)
             with tempfile.NamedTemporaryFile(suffix=".ogg", dir=PREFIX / "tmp", delete=False) as file:
                 file.write(sound)
             try:
-                process = await asyncio.create_subprocess_exec(
+                self.saying = await asyncio.create_subprocess_exec(
                     "mpv", "--no-video", "--really-quiet", "--ao=pulse", file.name,
                     stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
                 )  # fmt: skip
-                await process.wait()
+                await self.saying.wait()
             finally:
+                self.saying = None
                 os.unlink(file.name)
             if self.replies.empty():
                 self.speaking = False
                 await self.music.volume(FULL)
                 await self.state()
+                await self.face.show(mode="idle")
+
+    async def hush(self) -> None:
+        """A tap on the screen: Luna stops talking at once."""
+        while not self.replies.empty():
+            self.replies.get_nowait()
+        if self.saying is not None and self.saying.returncode is None:
+            self.saying.terminate()
 
     async def handle(self, message: dict[str, Any], sound: bytes | None) -> None:
         kind = message.get("type")
         if kind == "wake":
+            self.said = ""
+            await self.face.show(mode="listening", heard="", text="")
             await self.music.volume(DUCKED)
             await self.chime("wake")
         elif kind == "listen":
+            await self.face.show(mode="listening", heard="", text="")
             await self.chime("listen")
+        elif kind == "heard":
+            self.said = ""
+            await self.face.show(mode="thinking", heard=str(message.get("text") or ""), text="")
         elif kind in ("idle", "error"):
             if kind == "error":
                 await self.chime("error")
             if not self.speaking:
                 await self.music.volume(FULL)
+                await self.face.show(mode="idle")
         elif kind == "play" and sound is not None:
-            await self.replies.put(sound)
+            await self.replies.put((sound, str(message.get("text") or "")))
+        elif kind == "face":
+            await self.face.show(weather=str(message.get("weather") or ""), next=message.get("next"))
         elif kind == "music":
             await self.music.play(str(message.get("query") or ""))
             await self.state()
+            await self.face.show(mode="idle")
         elif kind == "control":
             await self.control(str(message.get("action")), str(message.get("value") or ""))
 
@@ -270,6 +378,7 @@ class Speaker:
         if action != "stop":
             await music.volume(FULL)
         await self.state()
+        await self.face.show(mode="idle", title=music.title)
 
     async def titles(self) -> None:
         """What is playing, for «что играет»."""
@@ -279,6 +388,7 @@ class Speaker:
                 if isinstance(title, str) and title != self.music.title and not title.startswith("ytdl://"):
                     self.music.title = title
                     await self.state()
+            await self.face.show(title=self.music.title if self.music.playing else "")
             await asyncio.sleep(5)
 
     async def health(self) -> None:
@@ -301,6 +411,7 @@ class Speaker:
                     self.ws, attempt = ws, 0
                     log.info("connected to Luna")
                     await self.state()
+                    await self.face.show(online=True)
                     header: dict[str, Any] | None = None
                     async for frame in ws:
                         if isinstance(frame, str):
@@ -315,11 +426,15 @@ class Speaker:
             except (OSError, ConnectionClosed) as exc:
                 log.warning("the line to Luna is down: %s", type(exc).__name__)
             self.ws = None
+            await self.face.show(online=False, mode="idle")
             await asyncio.sleep(RETRY_SECONDS[min(attempt, len(RETRY_SECONDS) - 1)])
             attempt += 1
 
     async def run(self) -> None:
-        await asyncio.gather(self.line(), self.microphone(), self.voice(), self.titles(), self.health())
+        await asyncio.gather(
+            self.line(), self.microphone(), self.voice(), self.titles(), self.health(),
+            self.face.serve(), self.face.light(),
+        )  # fmt: skip
 
 
 def main() -> None:

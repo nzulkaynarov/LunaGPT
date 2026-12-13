@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0a0c12">
+<title>Луна</title>
+<!--
+The speaker's face: what the phone's screen shows while it stands in the room. The agent beside this file
+serves it on the phone itself and pushes its state over a WebSocket; nothing here talks to the network.
+Read from a few metres away, so the clock and the words are large. A tap stops Luna's voice.
+-->
+<style>
+  :root {
+    --bg: #0a0c12; --ink: #eef0f7; --soft: #8a90a6; --faint: #4a4f63; --moon: #b7bcff; --warm: #ffd9a0;
+  }
+  * { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; background: var(--bg); color: var(--ink); overflow: hidden; }
+  body {
+    font-family: system-ui, -apple-system, "Roboto", "Noto Sans", sans-serif;
+    display: grid; grid-template-rows: auto 1fr auto; padding: 5vmin; gap: 3vmin;
+    user-select: none; cursor: default; transition: color 1.2s, opacity 1.2s;
+  }
+  header, footer { display: flex; justify-content: space-between; align-items: baseline; gap: 4vmin;
+    font-size: 4.2vmin; color: var(--soft); min-height: 6vmin; }
+  footer { align-items: center; }
+  .right { text-align: right; }
+  main { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3vmin;
+    min-height: 0; text-align: center; }
+
+  #clock { font-size: 30vmin; font-weight: 200; letter-spacing: -0.02em; line-height: 1;
+    font-variant-numeric: tabular-nums; }
+  #date { font-size: 4.6vmin; color: var(--soft); }
+
+  /* The moon: still when idle, breathing when she listens, turning when she thinks, lit when she speaks. */
+  #moon { width: 16vmin; height: 16vmin; border-radius: 50%; flex: none; position: relative;
+    background: radial-gradient(circle at 35% 35%, #ffffff 0%, var(--moon) 45%, #6d74c9 100%);
+    box-shadow: 0 0 0 0 rgba(183, 188, 255, 0.0); opacity: 0.9; display: none; }
+  #moon::after { content: ""; position: absolute; inset: -2.4vmin; border-radius: 50%;
+    border: 0.5vmin solid transparent; }
+  body.listening #moon { display: block; animation: breathe 1.4s ease-in-out infinite; }
+  body.thinking #moon { display: block; opacity: 0.75; }
+  body.thinking #moon::after { border-top-color: var(--moon); animation: turn 1s linear infinite; }
+  body.speaking #moon { display: block; width: 9vmin; height: 9vmin; box-shadow: 0 0 6vmin 1vmin rgba(183, 188, 255, 0.35); }
+  @keyframes breathe {
+    0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(183, 188, 255, 0.45); }
+    50% { transform: scale(1.12); box-shadow: 0 0 0 5vmin rgba(183, 188, 255, 0); }
+  }
+  @keyframes turn { to { transform: rotate(360deg); } }
+
+  #label { font-size: 4.6vmin; color: var(--moon); min-height: 6vmin; }
+  #heard { font-size: 4.6vmin; color: var(--soft); max-width: 92vw; }
+  #heard:not(:empty)::before { content: "«"; }
+  #heard:not(:empty)::after { content: "»"; }
+  #words { font-size: 7vmin; line-height: 1.25; max-width: 92vw; max-height: 100%; overflow: hidden;
+    display: flex; flex-direction: column; justify-content: flex-end; }
+  #words.long { font-size: 5.4vmin; }
+  #words.longer { font-size: 4.3vmin; text-align: left; }
+
+  /* With something to say the clock gives up the middle and moves to the corner. */
+  body.talk #clock, body.talk #date { display: none; }
+  body:not(.talk) #label, body:not(.talk) #heard, body:not(.talk) #words { display: none; }
+  #small-clock { font-variant-numeric: tabular-nums; }
+  body:not(.talk) #small-clock { display: none; }
+
+  #next { color: var(--warm); }
+  #title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60vw; }
+  #offline { color: #ff9c8a; }
+  #hint { position: fixed; left: 0; right: 0; bottom: 14vmin; text-align: center; font-size: 3.4vmin;
+    color: var(--faint); }
+  #hint[hidden] { display: none; }
+
+  /* Upright, the screen is narrow: the music and the timer each get a line of their own. */
+  @media (orientation: portrait) {
+    footer { flex-direction: column; align-items: flex-start; gap: 1.5vmin; min-height: 13vmin;
+      justify-content: flex-end; }
+    footer .right { text-align: left; }
+    #title { max-width: 90vw; }
+    #hint { bottom: 24vmin; }
+  }
+
+  /* Night: the room is dark, so only a dim clock is left. */
+  body.night:not(.talk) { color: #3b3f50; background: #000; }
+  body.night:not(.talk) header, body.night:not(.talk) footer, body.night:not(.talk) #date { opacity: 0.35; }
+  body.night:not(.talk) #clock { font-weight: 100; }
+</style>
+</head>
+<body>
+<header>
+  <span id="weather"></span>
+  <span id="small-clock" class="right"></span>
+</header>
+<main>
+  <div id="clock">--:--</div>
+  <div id="date"></div>
+  <div id="moon"></div>
+  <div id="label"></div>
+  <div id="heard"></div>
+  <div id="words"></div>
+</main>
+<footer>
+  <span id="title"></span>
+  <span class="right"><span id="next"></span> <span id="offline"></span></span>
+</footer>
+<div id="hint">Коснитесь экрана, чтобы он не гас</div>
+<script>
+"use strict";
+const DAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
+const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
+  "ноября", "декабря"];
+const LABELS = { listening: "Слушаю…", thinking: "Думаю…", speaking: "" };
+const LINGER_MS = 20000;  // her last words stay this long after she has finished
+
+const $ = (id) => document.getElementById(id);
+let state = { mode: "idle", heard: "", text: "", title: "", weather: "", next: null, night: false, online: false };
+let socket = null, lingerUntil = 0, wakeLock = null;
+
+function two(n) { return String(n).padStart(2, "0"); }
+
+function tick() {
+  const now = new Date();
+  const time = `${two(now.getHours())}:${two(now.getMinutes())}`;
+  $("clock").textContent = time;
+  $("small-clock").textContent = time;
+  $("date").textContent = `${DAYS[now.getDay()]}, ${now.getDate()} ${MONTHS[now.getMonth()]}`;
+  $("next").textContent = nextText(now);
+  if (lingerUntil && now.getTime() > lingerUntil) { lingerUntil = 0; render(); }
+}
+
+function nextText(now) {
+  const next = state.next;
+  if (!next || !next.at) return "";
+  const left = next.at - Math.floor(now.getTime() / 1000);
+  if (left < -60) return "";
+  const what = next.text ? ` · ${next.text}` : "";
+  if (left <= 0) return `⏰ сейчас${what}`;
+  if (left < 3600) return `⏰ ${two(Math.floor(left / 60))}:${two(left % 60)}${what}`;
+  const at = new Date(next.at * 1000);
+  const day = at.toDateString() === now.toDateString() ? "" : `${at.getDate()} ${MONTHS[at.getMonth()]} `;
+  return `⏰ ${day}${two(at.getHours())}:${two(at.getMinutes())}${what}`;
+}
+
+function render() {
+  const busy = state.mode !== "idle";
+  const talk = busy || lingerUntil > 0;
+  document.body.className = [busy ? state.mode : "", talk ? "talk" : "", state.night ? "night" : ""].join(" ").trim();
+  $("label").textContent = LABELS[state.mode] || "";
+  $("heard").textContent = state.heard || "";
+  const words = $("words");
+  words.textContent = state.text || "";
+  words.className = (state.text || "").length > 260 ? "longer" : (state.text || "").length > 110 ? "long" : "";
+  $("weather").textContent = state.weather || "";
+  $("title").textContent = state.title ? `♪ ${state.title}` : "";
+  $("offline").textContent = state.online ? "" : "нет связи с Луной";
+}
+
+function show(next) {
+  const was = state.mode;
+  state = next;
+  if (was !== "idle" && state.mode === "idle" && (state.text || state.heard)) lingerUntil = Date.now() + LINGER_MS;
+  if (state.mode !== "idle") lingerUntil = 0;
+  render();
+}
+
+function connect() {
+  socket = new WebSocket(`ws://${location.host}/ws`);
+  socket.onmessage = (event) => show(JSON.parse(event.data));
+  socket.onclose = () => { show({ ...state, mode: "idle", online: false }); setTimeout(connect, 2000); };
+}
+
+async function keepAwake() {
+  try {
+    if ("wakeLock" in navigator && document.visibilityState === "visible") {
+      wakeLock = await navigator.wakeLock.request("screen");
+      $("hint").hidden = true;
+    }
+  } catch (error) { /* the browser refused; the hint stays and a tap tries again */ }
+}
+
+document.addEventListener("pointerdown", () => {
+  if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "tap" }));
+  keepAwake();
+  if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+    document.documentElement.requestFullscreen().catch(() => {});
+  }
+});
+document.addEventListener("visibilitychange", keepAwake);
+
+setInterval(tick, 1000);
+tick(); render(); connect(); keepAwake();
+</script>
+</body>
+</html>

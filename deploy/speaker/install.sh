@@ -4,7 +4,7 @@
 #   LUNA_SPEAKER_URL=ws://<luna-host>:8765/speaker LUNA_SPEAKER_TOKEN=... bash install.sh
 #
 # The token is written to ~/.config/luna-speaker/token (only this user can read it) and never printed.
-# A second run updates agent.py and keeps the token unless a new one is given.
+# A second run updates agent.py and face.html and keeps the token unless a new one is given.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -17,7 +17,7 @@ pip install --quiet --upgrade websockets yt-dlp
 
 mkdir -p "$APP/sounds" "$CONFIG"
 chmod 700 "$CONFIG"
-cp "$HERE/agent.py" "$APP/agent.py"
+cp "$HERE/agent.py" "$HERE/face.html" "$APP/"
 if [ -n "${LUNA_SPEAKER_URL:-}" ]; then printf '%s\n' "$LUNA_SPEAKER_URL" >"$CONFIG/url"; fi
 if [ -n "${LUNA_SPEAKER_TOKEN:-}" ]; then
   (umask 077 && printf '%s\n' "$LUNA_SPEAKER_TOKEN" >"$CONFIG/token")
