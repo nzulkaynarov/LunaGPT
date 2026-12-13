@@ -295,7 +295,7 @@ async def test_quick_words_are_carried_out_without_a_transcription(monkeypatch: 
     monkeypatch.setattr(server, "transcribe_pcm", transcribe)
     await speaker._serve(Heard(b"", True, "тише"))
     transcribe.assert_not_awaited()
-    assert sent == [{"type": "control", "action": "quieter", "value": ""}]
+    assert sent == [{"type": "heard", "text": "тише"}, {"type": "control", "action": "quieter", "value": ""}]
 
 
 def test_the_speaker_tells_the_owners_screen_how_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -330,3 +330,65 @@ async def test_the_heartbeat_carries_the_speaker_only_where_there_is_one(monkeyp
         with pytest.raises(asyncio.CancelledError):
             await monitor.send_heartbeats(cast(Any, Pi()), sessions, health)
     assert sent == [([7], None), ([7], {"online": True, "battery_pct": 92})]
+
+
+@pytest.mark.asyncio
+async def test_the_screen_gets_the_words_with_each_piece_of_her_voice(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lunagpt.speaker import server
+
+    speaker: Any = server.Speaker(MagicMock(), MagicMock(), MagicMock(), Relay(), token="t", key="k", model_path="/")
+    sent: list[tuple[dict[str, Any], bytes | None]] = []
+
+    async def send(message: dict[str, Any], sound: bytes | None = None) -> None:
+        sent.append((message, sound))
+
+    async def speak(part: str, fast: bool = False) -> Any:
+        return MagicMock(ogg=part.encode()) if fast else None
+
+    monkeypatch.setattr(speaker, "_send", send)
+    monkeypatch.setattr(speech, "speak_reply", speak)
+    await speaker._say([Said(1, text="Плюс пять. Вечером дождь, возьми зонт.")])
+    assert [(m["type"], m["text"], s.decode() if s else "") for m, s in sent] == [
+        ("play", "Плюс пять.", "Плюс пять."),
+        ("play", "Вечером дождь, возьми зонт.", "Вечером дождь, возьми зонт."),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_screen_is_told_the_weather_and_the_next_thing_to_ring(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime
+
+    from lunagpt.assistant import brief
+    from lunagpt.speaker import server
+
+    speaker, sent, _ = _speaker(monkeypatch)
+    await speaker._face()
+    assert sent == []  # nobody on the line: nothing is asked of the database or the weather
+    speaker._ws = MagicMock(closed=False)
+    member = MagicMock(brief_city="Ташкент", brief_lat=41.3, brief_lon=69.2)
+    ring = MagicMock(due_at=datetime(2026, 12, 13, 15, 0, tzinfo=UTC), text="таймер закончился")
+    db = MagicMock(get=AsyncMock(return_value=member), scalars=AsyncMock(return_value=MagicMock(first=lambda: ring)))
+    speaker._sessions = MagicMock()
+    speaker._sessions.return_value.__aenter__ = AsyncMock(return_value=db)
+    speaker._sessions.return_value.__aexit__ = AsyncMock(return_value=False)
+    current = AsyncMock(return_value="4°, переменная облачность")
+    monkeypatch.setattr(brief, "current", current)
+    await speaker._face()
+    await speaker._face()
+    face = {"type": "face", "weather": "Ташкент: 4°, переменная облачность"}
+    assert sent == [{**face, "next": {"at": 1797174000, "text": "таймер закончился"}}] * 2
+    current.assert_awaited_once()  # the weather is asked for every half hour, not every minute
+    assert server.WEATHER_SECONDS >= 600
+
+
+@pytest.mark.asyncio
+async def test_the_weather_this_minute_is_a_few_words() -> None:
+    import httpx
+
+    from lunagpt.assistant import brief
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"current": {"temperature_2m": 3.6, "weather_code": 2}})
+
+    assert await brief.current(41.3, 69.2, httpx.MockTransport(handler)) == "4°, переменная облачность"
+    assert await brief.current(1.0, 1.0, httpx.MockTransport(lambda request: httpx.Response(500))) is None

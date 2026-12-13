@@ -163,6 +163,20 @@ async def outlook(
         return None
 
 
+async def current(lat: float, lon: float, transport: httpx.AsyncBaseTransport | None = None) -> str | None:
+    """The weather this minute in a few words, for a screen: «4°, переменная облачность»."""
+    params: dict[str, str | float] = {"latitude": lat, "longitude": lon, "current": "temperature_2m,weather_code"}
+    try:
+        async with httpx.AsyncClient(transport=transport) as http:
+            response = await http.get(FORECAST_URL, params=params, timeout=HTTP_TIMEOUT)
+            response.raise_for_status()
+            now = response.json()["current"]
+        return f"{round(now['temperature_2m'])}°, {_sky(now['weather_code'])}"
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("current weather failed: %s", type(exc).__name__)
+        return None
+
+
 def _sky(code: Any) -> str:
     """The sky in words, without the emoji that ends each description."""
     return WEATHER.get(int(code), "").rsplit(" ", 1)[0] or "без описания"

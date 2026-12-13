@@ -23,9 +23,9 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from lunagpt.assistant import gateway, speech
+from lunagpt.assistant import brief, gateway, speech
 from lunagpt.assistant.llm import transcribe_pcm
-from lunagpt.models import AssistantMember
+from lunagpt.models import AssistantMember, AssistantReminder
 from lunagpt.speaker import commands
 from lunagpt.speaker.ears import Ears, Heard
 from lunagpt.speaker.relay import Relay, Said
@@ -45,6 +45,9 @@ SPOKEN_LIMIT = 1500
 # Bluetooth delays it by a few hundred milliseconds, and its sound comes back over the same line.
 CHIME_SECONDS = 0.9
 NOT_HEARD = "Не расслышала. Повтори, пожалуйста."
+FACE_SECONDS = 60  # how often the phone's screen is told the next thing to ring
+WEATHER_SECONDS = 30 * 60.0
+FACE_TEXT_CHARS = 200
 SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 PART_CHARS = 300
 
@@ -103,6 +106,8 @@ class Speaker:
         self._seq = 0
         self._quiet_until = 0.0  # monotonic time until which the microphone is taken as silent (a chime)
         self._battery: dict[str, Any] = {}  # the phone's last word about its battery
+        self._weather = ""
+        self._weather_at = -WEATHER_SECONDS
         relay.deliver = self._deliver
 
     async def ensure_member(self) -> None:
@@ -134,6 +139,36 @@ class Speaker:
             found.update({ours: self._battery[theirs] for theirs, ours in names if theirs in self._battery})
         return found
 
+    async def _face(self) -> None:
+        """What the phone's screen shows between requests: the weather and the next thing to ring."""
+        if self._ws is None or self._ws.closed:
+            return
+        try:
+            async with self._sessions() as db:
+                member = await db.get(AssistantMember, DEVICE_ID)
+                coming = await db.scalars(
+                    select(AssistantReminder)
+                    .where(AssistantReminder.member_id == DEVICE_ID, AssistantReminder.done_at.is_(None))
+                    .where(AssistantReminder.kind == "remind")
+                    .order_by(AssistantReminder.due_at)
+                    .limit(1)
+                )
+                ring = coming.first()
+            stale = time.monotonic() - self._weather_at > WEATHER_SECONDS
+            if stale and member is not None and member.brief_lat is not None and member.brief_lon is not None:
+                self._weather_at = time.monotonic()  # a failure is tried again in half an hour, not each minute
+                found = await brief.current(member.brief_lat, member.brief_lon)
+                self._weather = f"{member.brief_city}: {found}" if found else ""
+            up_next = {"at": int(ring.due_at.timestamp()), "text": ring.text[:FACE_TEXT_CHARS]} if ring else None
+            await self._send({"type": "face", "weather": self._weather, "next": up_next})
+        except Exception:
+            logger.warning("could not refresh the speaker's screen", exc_info=True)
+
+    async def _keep_face(self) -> None:
+        while True:
+            await self._face()
+            await asyncio.sleep(FACE_SECONDS)
+
     async def serve(self, host: str, port: int) -> None:
         from vosk import Model, SetLogLevel  # noqa: PLC0415 - loaded only where the speaker runs
 
@@ -147,7 +182,7 @@ class Speaker:
         await web.TCPSite(runner, host, port).start()
         logger.info("the speaker's line is open on %s:%s", host, port)
         try:
-            await asyncio.Event().wait()
+            await self._keep_face()
         finally:
             await runner.cleanup()
 
@@ -165,6 +200,8 @@ class Speaker:
         self._ws, self._ears = ws, Ears(self._model)
         self._busy = self._speaking = False
         logger.info("the speaker is connected")
+        self._weather_at = -WEATHER_SECONDS
+        asyncio.create_task(self._face())
         try:
             async for message in ws:
                 if message.type == WSMsgType.BINARY:
@@ -242,6 +279,7 @@ class Speaker:
                 await self._say([Said(0, text=NOT_HEARD)])  # a chime alone left people guessing (2026-12-13)
                 self._follow_up = True
                 return
+            await self._send({"type": "heard", "text": text.strip()[:FACE_TEXT_CHARS]})  # for the phone's screen
             command = commands.parse(text)
             if command is not None and command.action != "luna":
                 await self._command(command)
@@ -253,6 +291,7 @@ class Speaker:
         finally:
             self._busy = False
             logger.info("a speaker request took %.1f s", time.monotonic() - started)
+            await self._face()  # a timer just set is on the screen at once
 
     async def _command(self, command: commands.Command) -> None:
         if command.action == "music":
@@ -292,20 +331,22 @@ class Speaker:
         ready: the first sentence is heard while the rest is still being voiced."""
         heard = [item for item in said if not item.deleted]
         text = " ".join(for_speech(item.text) for item in heard if item.text).strip()
-        parts = [asyncio.create_task(speech.speak_reply(part, fast=True)) for part in parts_of(text)]
+        texts = parts_of(text)
+        parts = [asyncio.create_task(speech.speak_reply(part, fast=True)) for part in texts]
         sounds = [item.sound for item in heard if item.sound and not text]  # a voice made elsewhere, as it is
         self._follow_up = bool(QUESTION_END.search(text))
         played = 0
         for sound in sounds:
             played += await self._play(sound)
-        for task in parts:
+        for words, task in zip(texts, parts, strict=True):
             spoken = await task
             if spoken is not None:
-                played += await self._play(spoken.ogg)
+                played += await self._play(spoken.ogg, words)
         if not played:
             await self._send({"type": "error" if text else "idle"})
 
-    async def _play(self, sound: bytes) -> int:
+    async def _play(self, sound: bytes, words: str = "") -> int:
+        """A piece of her voice, with its words for the phone's screen."""
         self._seq += 1
-        await self._send({"type": "play", "seq": self._seq, "format": "ogg"}, sound)
+        await self._send({"type": "play", "seq": self._seq, "format": "ogg", "text": words}, sound)
         return 1
