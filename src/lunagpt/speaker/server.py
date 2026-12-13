@@ -213,10 +213,12 @@ class Speaker:
     async def _serve(self, heard: Heard) -> None:
         started = time.monotonic()
         try:
-            with gateway.using(self._key):
-                text = await transcribe_pcm(
-                    DEVICE_ROLE, DEVICE_ID, heard.sound, client_tag="luna-speaker", cloud_first=True
-                )
+            text: str | None = heard.text  # quick words need no transcription
+            if not text:
+                with gateway.using(self._key):
+                    text = await transcribe_pcm(
+                        DEVICE_ROLE, DEVICE_ID, heard.sound, client_tag="luna-speaker", cloud_first=True
+                    )
             if text is None:
                 await self._send({"type": "error"})
                 return
