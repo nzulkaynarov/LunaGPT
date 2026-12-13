@@ -19,6 +19,8 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +44,10 @@ FACE_FILE = Path(__file__).with_name("face.html")
 FACE_PORT = 8377  # the screen's page, on the phone only
 FACE_OPEN_SECONDS = 20  # with no page showing this long after the start, the browser is opened on it
 LIGHT_SECONDS = 30
+# The Bluetooth speaker plays on after a player exits: a 1 kHz beep was heard at the microphone 0.4-0.5 s
+# after mpv returned (measured 2026-12-13). Her own sound must not reach Luna's ears, so the microphone is
+# sent as silence while anything of hers plays and for this long after.
+ECHO_TAIL_SECONDS = 0.5
 LIGHT_SENSOR = "Ambient Light Sensor Non-wakeup"
 NIGHT_LUX, DAY_LUX = 3.0, 8.0  # the room is dark below the first and light again above the second
 
@@ -246,6 +252,21 @@ class Speaker:
         self.face.on_tap = self.hush
         self.saying: asyncio.subprocess.Process | None = None
         self.said = ""  # the words of the answer being spoken, for the screen
+        self.playing = 0  # sounds of hers playing now: a chime, a piece of her voice
+        self.deaf_until = 0.0  # monotonic time until which her last sound may still be heard
+
+    def deaf(self) -> bool:
+        """True while the microphone would hear Luna herself."""
+        return self.playing > 0 or time.monotonic() < self.deaf_until
+
+    @contextlib.asynccontextmanager
+    async def own_sound(self) -> AsyncIterator[None]:
+        self.playing += 1
+        try:
+            yield
+        finally:
+            self.playing -= 1
+            self.deaf_until = time.monotonic() + ECHO_TAIL_SECONDS
 
     async def state(self) -> None:
         if self.ws is None:
@@ -266,10 +287,11 @@ class Speaker:
     async def chime(self, name: str) -> None:
         sound = SOUNDS / f"{name}.wav"
         if sound.exists():
-            process = await asyncio.create_subprocess_exec(
-                "paplay", str(sound), stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
-            )
-            await process.wait()
+            async with self.own_sound():
+                process = await asyncio.create_subprocess_exec(
+                    "paplay", str(sound), stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+                )
+                await process.wait()
 
     async def microphone(self) -> None:
         """The microphone into the line, for as long as the line is open."""
@@ -287,6 +309,8 @@ class Speaker:
             assert process.stdout is not None
             try:
                 while chunk := await process.stdout.readexactly(CHUNK):
+                    if self.deaf():
+                        chunk = bytes(len(chunk))  # the stream goes on: Luna's clock must not jump
                     if self.ws is not None:
                         with contextlib.suppress(ConnectionClosed):
                             await self.ws.send(chunk)
@@ -309,14 +333,16 @@ class Speaker:
             with tempfile.NamedTemporaryFile(suffix=".ogg", dir=PREFIX / "tmp", delete=False) as file:
                 file.write(sound)
             try:
-                self.saying = await asyncio.create_subprocess_exec(
-                    "mpv", "--no-video", "--really-quiet", "--ao=pulse", file.name,
-                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-                )  # fmt: skip
-                await self.saying.wait()
+                async with self.own_sound():
+                    self.saying = await asyncio.create_subprocess_exec(
+                        "mpv", "--no-video", "--really-quiet", "--ao=pulse", file.name,
+                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                    )  # fmt: skip
+                    await self.saying.wait()
             finally:
                 self.saying = None
                 os.unlink(file.name)
+            await asyncio.sleep(ECHO_TAIL_SECONDS)  # she has not stopped until the speaker has
             if self.replies.empty():
                 self.speaking = False
                 await self.music.volume(FULL)
@@ -336,7 +362,8 @@ class Speaker:
             self.said = ""
             await self.face.show(mode="listening", heard="", text="")
             await self.music.volume(DUCKED)
-            await self.chime("wake")
+            if message.get("chime", True):  # with the request already being said, a chime would cover it
+                await self.chime("wake")
         elif kind == "listen":
             await self.face.show(mode="listening", heard="", text="")
             await self.chime("listen")

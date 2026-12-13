@@ -160,15 +160,24 @@ class _Ears:
     def __init__(self) -> None:
         self.fed: list[bytes] = []
         self.opened = 0
+        self.resets = 0
+        self.wakes: list[bool] = []
+        self.chimes: list[bool] = []
 
     def feed(self, pcm: bytes) -> None:
         self.fed.append(pcm)
 
     def take_wake(self) -> bool:
-        return False
+        return self.wakes.pop(0) if self.wakes else False
+
+    def take_chime(self) -> bool:
+        return self.chimes.pop(0) if self.chimes else False
 
     def open(self, seconds: float = 0) -> None:
         self.opened += 1
+
+    def reset(self) -> None:
+        self.resets += 1
 
 
 def _speaker(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[dict[str, Any]], list[list[Said]]]:
@@ -193,14 +202,32 @@ def _speaker(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[dict[str, Any]]
 
 
 @pytest.mark.asyncio
-async def test_the_chime_is_not_heard_as_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_chime_is_asked_for_only_when_the_name_came_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The phone silences its microphone while its chime plays: a chime over a request being said would cut it."""
     speaker, sent, _ = _speaker(monkeypatch)
-    await speaker._chime({"type": "listen"})
+    speaker._ears.wakes = [True, False, False]
+    speaker._ears.chimes = [False, False, True]
+    sound = b"\x10\x20" * 1600
+    for _ in range(3):
+        await speaker._hear(sound)
+    assert sent == [{"type": "wake", "chime": False}, {"type": "listen"}]
+    assert speaker._ears.fed == [sound] * 3  # the server no longer blanks anything itself
+
+
+@pytest.mark.asyncio
+async def test_a_pause_between_two_pieces_of_her_answer_is_not_its_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Her question opens listening without the name only once all of the answer has played."""
+    speaker, _, _ = _speaker(monkeypatch)
+    speaker._follow_up = True
+    speaker._replying = True  # the second piece is still being voiced
+    speaker._state({"type": "state", "speaking": True})
+    speaker._state({"type": "state", "speaking": False})
     await speaker._hear(b"\x10\x20" * 1600)
-    assert sent == [{"type": "listen"}] and speaker._ears.fed == [bytes(3200)]
-    speaker._quiet_until = 0.0
-    await speaker._hear(b"\x10\x20" * 1600)
-    assert speaker._ears.fed[-1] == b"\x10\x20" * 1600
+    assert speaker._ears.opened == 0 and speaker._follow_up and speaker._ears.fed == []
+    speaker._replying = False
+    speaker._state({"type": "state", "speaking": True})
+    speaker._state({"type": "state", "speaking": False})
+    assert speaker._ears.opened == 1 and not speaker._follow_up and speaker._ears.resets == 2
 
 
 @pytest.mark.asyncio
@@ -244,6 +271,23 @@ def _ears(monkeypatch: pytest.MonkeyPatch) -> tuple[Ears, _Recognizer]:
     recognizer = _Recognizer()
     monkeypatch.setattr(Ears, "_new_recognizer", lambda self: recognizer)
     return Ears(None), recognizer
+
+
+class _Vad:
+    """webrtcvad, scripted: a voice wherever the test says there is one."""
+
+    def __init__(self) -> None:
+        self.speech = False
+
+    def is_speech(self, _frame: bytes, _rate: int) -> bool:
+        return self.speech
+
+
+def _voiced(monkeypatch: pytest.MonkeyPatch) -> tuple[Ears, _Recognizer, _Vad]:
+    ears, recognizer = _ears(monkeypatch)
+    vad = _Vad()
+    ears._vad = vad
+    return ears, recognizer, vad
 
 
 def _quiet(ears: Ears, seconds: float) -> Heard | None:
@@ -420,14 +464,15 @@ def test_a_voice_from_across_the_room_is_brought_up_and_a_quiet_room_is_nothing(
 
 
 @pytest.mark.asyncio
-async def test_only_the_name_opens_listening_and_is_never_not_heard(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_name_and_then_nothing_goes_quiet_without_a_second_chime(monkeypatch: pytest.MonkeyPatch) -> None:
     from lunagpt.speaker import server
 
     speaker, sent, said = _speaker(monkeypatch)
     transcribe = AsyncMock(return_value="")
     monkeypatch.setattr(server, "transcribe_pcm", transcribe)
-    await speaker._serve(Heard(_tone(40, 0.3), woke=True))  # «Луна» and a pause: the room's quiet after the name
-    assert sent == [{"type": "listen"}] and speaker._ears.opened == 1 and said == []
+    await speaker._serve(Heard(b"", woke=True))  # the ears waited for the request after the name; none came
+    await speaker._serve(Heard(_tone(40, 0.5), woke=False))  # her question, and only the room's quiet after it
+    assert sent == [{"type": "idle"}, {"type": "idle"}] and speaker._ears.opened == 0 and said == []
     transcribe.assert_not_awaited()
 
 
@@ -445,3 +490,66 @@ async def test_she_asks_again_once_then_stops_listening_to_the_room(monkeypatch:
     monkeypatch.setattr(server, "transcribe_pcm", AsyncMock(return_value="тише"))
     await speaker._serve(Heard(_tone(300, 1.0), woke=True))
     assert speaker._unheard == 0
+
+
+def test_after_the_name_alone_she_waits_for_the_request_past_her_chime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The phone's microphone is silent while the chime plays: that silence is not the end of the request."""
+    from lunagpt.speaker import ears as module
+
+    ears, recognizer, vad = _voiced(monkeypatch)
+    vad.speech = True
+    assert _quiet(ears, 0.6) is None  # «Луна»
+    vad.speech = False
+    recognizer.words = [_word("луна", 0.1, 0.6)]
+    assert _quiet(ears, 0.1) is None
+    assert ears.take_wake() and not ears.take_chime()  # a comma's pause may follow the name
+    assert _quiet(ears, module.ALONE_SECONDS) is None
+    assert ears.take_chime() and not ears.take_chime()  # the name came alone: one chime asks for the request
+    assert _quiet(ears, 2.0) is None  # longer than a request's pause, and still waiting
+    vad.speech = True
+    assert _quiet(ears, 1.2) is None  # «какая погода»
+    vad.speech = False
+    heard = _quiet(ears, module.JOIN_SECONDS + 0.3)
+    assert heard is not None and heard.woke
+    assert 1.4 < len(heard.sound) / 32_000 < 2.0  # the request's words, not the wait before them
+
+
+def test_a_request_said_straight_after_the_name_gets_no_chime(monkeypatch: pytest.MonkeyPatch) -> None:
+    ears, recognizer, vad = _voiced(monkeypatch)
+    vad.speech = True
+    assert _quiet(ears, 0.6) is None
+    recognizer.words = [_word("луна", 0.1, 0.5)]
+    assert _quiet(ears, 1.5) is None  # «Луна, какая погода», in one breath
+    assert ears.take_wake() and not ears.take_wake()
+    assert not ears.take_chime()  # the voice went on after the name: a chime would cover the request
+
+
+def test_a_pause_at_the_comma_after_the_name_gets_no_chime(monkeypatch: pytest.MonkeyPatch) -> None:
+    ears, recognizer, vad = _voiced(monkeypatch)
+    vad.speech = True
+    assert _quiet(ears, 0.6) is None
+    vad.speech = False
+    recognizer.words = [_word("луна", 0.1, 0.6)]
+    assert _quiet(ears, 0.4) is None  # «Луна,»
+    vad.speech = True
+    assert _quiet(ears, 0.6) is None  # «дальше»
+    assert ears.take_wake() and not ears.take_chime()
+
+
+def test_the_name_and_then_nothing_ends_after_the_open_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lunagpt.speaker import ears as module
+
+    ears, recognizer, _ = _voiced(monkeypatch)
+    recognizer.words = [_word("луна", 0.1, 0.5)]
+    assert _quiet(ears, module.OPEN_SECONDS) is None
+    assert _quiet(ears, 0.5) == Heard(b"", True)
+
+
+def test_a_name_heard_unsurely_is_logged_and_not_taken(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    ears, recognizer = _ears(monkeypatch)
+    recognizer.words = [_word("луна", 0.1, 0.5, conf=0.62)]
+    with caplog.at_level("INFO", logger="lunagpt.speaker"):
+        assert _quiet(ears, 2.0) is None
+    assert not ears.take_wake() and "confidence 0.62" in caplog.text
