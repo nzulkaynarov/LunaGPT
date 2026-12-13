@@ -102,6 +102,7 @@ class Speaker:
         self._title = ""
         self._seq = 0
         self._quiet_until = 0.0  # monotonic time until which the microphone is taken as silent (a chime)
+        self._battery: dict[str, Any] = {}  # the phone's last word about its battery
         relay.deliver = self._deliver
 
     async def ensure_member(self) -> None:
@@ -123,6 +124,15 @@ class Speaker:
                     .values(brief_city=owner.brief_city, brief_lat=owner.brief_lat, brief_lon=owner.brief_lon)
                 )
             await db.commit()
+
+    def health(self) -> dict[str, Any]:
+        """The speaker for the owner's «🖥 Сервер»: on the line or not, and its battery while it is."""
+        online = self._ws is not None and not self._ws.closed
+        found: dict[str, Any] = {"online": online}
+        if online:
+            names = (("pct", "battery_pct"), ("c", "battery_c"), ("plugged", "plugged"))
+            found.update({ours: self._battery[theirs] for theirs, ours in names if theirs in self._battery})
+        return found
 
     async def serve(self, host: str, port: int) -> None:
         from vosk import Model, SetLogLevel  # noqa: PLC0415 - loaded only where the speaker runs
@@ -184,6 +194,8 @@ class Speaker:
         if state.get("type") != "state":
             return
         self._title = str(state.get("title") or "")
+        if isinstance(state.get("battery"), dict):
+            self._battery = state["battery"]
         speaking = bool(state.get("speaking"))
         if self._speaking and not speaking and self._ears is not None:
             self._ears.reset()  # what the microphone caught while she spoke is thrown away

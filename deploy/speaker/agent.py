@@ -31,6 +31,7 @@ RATE, CHUNK = 16_000, 3200  # 0.1 s of sound per frame sent
 DUCKED, FULL = 20, 100  # music volume while Luna listens or talks, and otherwise
 STEP = 2  # of Android's 15 media volume steps per «громче» / «тише»
 RETRY_SECONDS = (1, 2, 5, 10, 30)
+BATTERY_SECONDS = 60
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("luna-speaker")
@@ -130,6 +131,22 @@ def media_volume() -> int:
     return next((int(s["volume"]) for s in streams if s.get("stream") == "music"), 10)
 
 
+def battery() -> dict[str, Any]:
+    """The phone's battery for the owner's health screen: it sits on a charger all day."""
+    try:
+        status = json.loads(_run("termux-battery-status") or "{}")
+    except ValueError:
+        return {}
+    found: dict[str, Any] = {}
+    if isinstance(status.get("percentage"), (int, float)):
+        found["pct"] = status["percentage"]
+    if isinstance(status.get("temperature"), (int, float)):
+        found["c"] = round(float(status["temperature"]), 1)
+    if isinstance(status.get("plugged"), str):
+        found["plugged"] = status["plugged"] != "UNPLUGGED"
+    return found
+
+
 def set_media_volume(level: int) -> None:
     _run("termux-volume", "music", str(max(0, min(15, level))))
 
@@ -141,6 +158,7 @@ class Speaker:
         self.speaking = False
         self.ws: ClientConnection | None = None
         self.replies: asyncio.Queue[bytes] = asyncio.Queue()
+        self.battery: dict[str, Any] = {}
 
     async def state(self) -> None:
         if self.ws is None:
@@ -148,7 +166,13 @@ class Speaker:
         with contextlib.suppress(ConnectionClosed):
             await self.ws.send(
                 json.dumps(
-                    {"type": "state", "speaking": self.speaking, "music": self.music.playing, "title": self.music.title}
+                    {
+                        "type": "state",
+                        "speaking": self.speaking,
+                        "music": self.music.playing,
+                        "title": self.music.title,
+                        "battery": self.battery,
+                    }
                 )
             )
 
@@ -257,6 +281,13 @@ class Speaker:
                     await self.state()
             await asyncio.sleep(5)
 
+    async def health(self) -> None:
+        """The battery, once a minute, for Luna to pass on."""
+        while True:
+            self.battery = await asyncio.to_thread(battery)
+            await self.state()
+            await asyncio.sleep(BATTERY_SECONDS)
+
     async def line(self) -> None:
         attempt = 0
         while True:
@@ -288,7 +319,7 @@ class Speaker:
             attempt += 1
 
     async def run(self) -> None:
-        await asyncio.gather(self.line(), self.microphone(), self.voice(), self.titles())
+        await asyncio.gather(self.line(), self.microphone(), self.voice(), self.titles(), self.health())
 
 
 def main() -> None:

@@ -118,13 +118,18 @@ def apply_owner_settings(answer: dict[str, Any], root: Path | None = None) -> No
         logger.warning("could not apply the CAD priority: %s", type(exc).__name__)
 
 
-async def send_heartbeats(pi: PiClient, session_factory: async_sessionmaker[AsyncSession]) -> None:
-    """Prove to the Pi that Luna is alive and share who to tell if it stops."""
+async def send_heartbeats(
+    pi: PiClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    speaker: Callable[[], dict[str, Any]] | None = None,
+) -> None:
+    """Prove to the Pi that Luna is alive, share who to tell if it stops, and how her speaker is."""
     while True:
         try:
             async with session_factory() as db:
                 members = await access.list_members(db)
-            answer = await pi.heartbeat([m.telegram_id for m in members if not access.is_device(m.telegram_id)])
+            people = [m.telegram_id for m in members if not access.is_device(m.telegram_id)]
+            answer = await pi.heartbeat(people, speaker() if speaker is not None else None)
             apply_owner_settings(answer)
         except (PiUnavailableError, PiConflictError, PiNotFoundError) as exc:
             logger.warning("heartbeat failed: %s", type(exc).__name__)

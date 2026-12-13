@@ -54,6 +54,7 @@ async def main() -> None:
         logger.info("%d project builds were under way when Luna stopped", resumed)
     logger.info("Luna AI Assistant started as @%s", me.username)
     jobs = []
+    speaker_health = None  # stays None in a house without a speaker: the Pi then shows no block for one
     if settings.speaker_token:
         speaker = Speaker(
             bot, luna, async_session_factory, relay,
@@ -62,6 +63,7 @@ async def main() -> None:
             model_path=settings.speaker_vosk_model,
         )  # fmt: skip
         jobs.append(supervise("speaker", lambda: speaker.serve(settings.speaker_host, settings.speaker_port)))
+        speaker_health = speaker.health
     await asyncio.gather(
         *jobs,
         dispatcher.start_polling(
@@ -70,7 +72,7 @@ async def main() -> None:
             handle_signals=False,
         ),
         supervise("pi", lambda: watch_pi(bot, pi, async_session_factory)),
-        supervise("heartbeats", lambda: send_heartbeats(pi, async_session_factory)),
+        supervise("heartbeats", lambda: send_heartbeats(pi, async_session_factory, speaker_health)),
         supervise("family", lambda: watch_family(bot, pi, async_session_factory)),
         supervise("time requests", lambda: watch_time_requests(bot, pi, async_session_factory)),
         supervise("reminders", luna.reminders.watch),
