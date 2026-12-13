@@ -27,7 +27,7 @@ from lunagpt.assistant import brief, gateway, speech
 from lunagpt.assistant.llm import transcribe_pcm
 from lunagpt.models import AssistantMember, AssistantReminder
 from lunagpt.speaker import commands
-from lunagpt.speaker.ears import Ears, Heard
+from lunagpt.speaker.ears import Ears, Heard, louder
 from lunagpt.speaker.relay import Relay, Said
 
 logger = logging.getLogger("lunagpt.speaker")
@@ -107,6 +107,7 @@ class Speaker:
         self._quiet_until = 0.0  # monotonic time until which the microphone is taken as silent (a chime)
         self._battery: dict[str, Any] = {}  # the phone's last word about its battery
         self._weather = ""
+        self._unheard = 0  # requests in a row with no words in them
         self._weather_at = -WEATHER_SECONDS
         relay.deliver = self._deliver
 
@@ -264,9 +265,14 @@ class Speaker:
         try:
             text: str | None = heard.text  # quick words need no transcription
             if not text:
+                sound = await asyncio.to_thread(louder, heard.sound)
+                if not sound and heard.woke and self._ears is not None:
+                    self._ears.open()  # only the name was said: the request is still to come
+                    await self._chime({"type": "listen"})
+                    return
                 with gateway.using(self._key):
                     text = await transcribe_pcm(
-                        DEVICE_ROLE, DEVICE_ID, heard.sound, client_tag="luna-speaker", cloud_first=True
+                        DEVICE_ROLE, DEVICE_ID, sound, client_tag="luna-speaker", cloud_first=True
                     )
             if text is None:
                 await self._send({"type": "error"})
@@ -276,9 +282,16 @@ class Speaker:
                 await self._chime({"type": "listen"})
                 return
             if not text.strip():
-                await self._say([Said(0, text=NOT_HEARD)])  # a chime alone left people guessing (2026-12-13)
-                self._follow_up = True
+                # A chime alone left people guessing (2026-12-13). She asks again once: asked twice in a row,
+                # she would go on taking the talk in the room for the answer.
+                self._unheard += 1
+                if self._unheard == 1:
+                    await self._say([Said(0, text=NOT_HEARD)])
+                    self._follow_up = True
+                else:
+                    await self._send({"type": "idle"})
                 return
+            self._unheard = 0
             await self._send({"type": "heard", "text": text.strip()[:FACE_TEXT_CHARS]})  # for the phone's screen
             command = commands.parse(text)
             if command is not None and command.action != "luna":
