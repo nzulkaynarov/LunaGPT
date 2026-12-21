@@ -15,6 +15,8 @@
 #   6. creates the virtual machine from the verified image and starts it with the server.
 # Running it again skips the steps that are already done.
 set -euo pipefail
+# Tools answer in the server's language (Russian); the checks below read their English output.
+export LC_ALL=C
 
 USER_NAME="${SUDO_USER:-umarbek}"
 PORT_NAME="enp3s0"
