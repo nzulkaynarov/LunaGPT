@@ -2,7 +2,8 @@
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 
-from lunagpt.assistant.access import FAMILY_ROLES
+from lunagpt.assistant import home
+from lunagpt.assistant.access import ADULT_ROLES, FAMILY_ROLES
 from lunagpt.assistant.calendar_desk import BTN_ADD_EVENT
 from lunagpt.assistant.internet_desk import BTN_ASK_TIME, BTN_CHORE, BTN_QUIZ
 from lunagpt.assistant.list_desk import BTN_NEW_LIST
@@ -69,6 +70,7 @@ VOICE_HINT = (
     "«расскажи голосом сказку» или «озвучь» после ответа."
 )
 PHOTO_HINT = "📸 Пришли фото задачи, чека или текста, и я разберу."
+HOME_LINE = "🏠 Управляю домом словами или голосом: «выключи телевизор в зале», «что сейчас включено?»."
 DAY_REMINDER = (
     f"• {BTN_NEW_REMINDER} — «напомни завтра в 9 позвонить бабушке»; "
     "когда напомню, можно отложить: «⏰ +10 мин» или «⏰ +1 час»"
@@ -136,7 +138,10 @@ def help_text(role: str, calendar: bool = False) -> str:
         BTN_FAMILY: [BTN_FAMILY, *FAMILY_LINES],
         BTN_PROJECTS: [f"{BTN_PROJECTS} — 👤 мебель своими руками", *PROJECT_LINES],
     }
-    intro = "\n".join([ASK_ANYTHING.format(examples=ASK_EXAMPLES.get(role, ADULT_EXAMPLES)), VOICE_HINT, PHOTO_HINT])
+    lines = [ASK_ANYTHING.format(examples=ASK_EXAMPLES.get(role, ADULT_EXAMPLES)), VOICE_HINT, PHOTO_HINT]
+    if role in ADULT_ROLES and home.installed():
+        lines.append(HOME_LINE)
+    intro = "\n".join(lines)
     screens = ["\n".join(blocks[button]) for row in menu_layout(role) for button in row if button in blocks]
     footer = [WHOSE] if role in FAMILY_ROLES else []
     return "\n\n".join([intro, *screens, *footer])

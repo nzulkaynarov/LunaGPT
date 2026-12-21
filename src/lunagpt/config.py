@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     searxng_url: str = "http://localhost:8082"
     luna_pi_api_url: str = "http://192.168.88.2:8000/api/luna/v1"
     luna_pi_api_token: str = ""
+    # Home Assistant: its address, a long-lived token and the conversation agent; empty keeps the home off.
+    luna_ha_url: str = ""
+    luna_ha_token: str = ""
+    luna_ha_agent: str = "conversation.luna_fast"
     luna_utc_offset_hours: int = 5
     luna_phone_region: str = "UZ"
     # The service account's JSON key, on one line; empty keeps Google Calendar off.

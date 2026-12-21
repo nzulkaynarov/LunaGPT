@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from lunagpt.assistant import access, brief
+from lunagpt.assistant import access, brief, home
 from lunagpt.assistant.about import about_luna, is_about_question, owner_name
 from lunagpt.assistant.calendar_desk import CalendarDesk
 from lunagpt.assistant.list_desk import ListDesk
@@ -191,6 +191,15 @@ class ChatContext:
             return await weather_for(member, str(args.get("city") or ""), args.get("days"))
 
         actions.append(Action(WEATHER_TOOL, get_weather, WEATHER_BLOCK))
+        if home.installed():
+
+            async def control_home(args: dict[str, Any]) -> str:
+                return await home.control(member.role, str(args.get("request") or ""))
+
+            adult = member.role in access.ADULT_ROLES
+            actions.append(
+                Action(home.HOME_TOOL, control_home, home.HOME_BLOCK if adult else home.NOT_ADULT_BLOCK, home.HOME_HINT)
+            )
         projects = self._projects
         if projects is not None and projects.installed and member.role in PROJECT_ROLES:
             recent_photo = self._recent_photo
