@@ -21,6 +21,7 @@ keeps its own backups, and the whole machine can later move to a small box of it
 | HomeSec | Read-only, published by HomeSec over MQTT discovery: `sensor.homesec_person_<id>_internet` per child and `sensor.homesec_unowned_devices`; unavailable when HomeSec stops |
 | TVs | Hall: Sony KD-55A8, kitchen: Xiaomi Mi Box 4 (`Jirabas_TV`), both through Android TV Remote: `media_player.televizor_v_zale`, `media_player.televizor_na_kukhne` (exposed to Luna) and `remote.televizor_*`. They change volume only in steps, so Luna gets `script.televizor_gromkost` (which TV; louder, quieter, mute; 1–15 steps). The same TVs through Google Cast are `media_player.televizor_*_translyatsiya`, hidden from Luna. Checked 2026-12-21: the hall TV's power state is reliable and `turn_on` wakes it; the kitchen box sleeps off the network after `turn_off` (it takes the TV with it over HDMI), so it is turned on only with the remotes |
 | Agent prompt | Luna's prompt plus three home rules: TV volume through the script, the kitchen TV can only be turned off, and «включаю»/«выключаю» rather than «включён», since Home Assistant confirms the command, not the result |
+| Camera | Entryway camera (Dahua family): Generic Camera over RTSP, sub stream, `camera.kamera_v_podezde`. The owner entered its login in Home Assistant; it is not exposed to Luna. No ONVIF or web interface on the camera, only RTSP |
 | Wall panel | User `pult` (not an admin) and the «Пульт» dashboard on the Talisman phone; described in the Talisman repository, `docs/panel.md` |
 
 ## Install
