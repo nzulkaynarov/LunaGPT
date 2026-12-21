@@ -124,7 +124,7 @@ services:
   luna-assistant:
     image: lunagpt-core:local
     container_name: luna-assistant
-    mem_limit: 1g  # 768m until the speaker: its Vosk model takes about 200 MB
+    mem_limit: 1g
     oom_score_adj: -500
     restart: unless-stopped
     command: ["python3", "-m", "lunagpt.assistant"]
@@ -135,8 +135,6 @@ services:
       - "${CAD_PROJECTS_GID:-1000}"
     volumes:
       - ${CAD_PROJECTS_DIR:-/data/cad-projects}:/data/cad-projects
-      # The small Russian Vosk model that hears «Луна» for the speaker (deploy/speaker/README.md)
-      - ${SPEAKER_VOSK_DIR:-/data/luna-speaker/vosk-model-small-ru-0.22}:/models/vosk-ru:ro
     environment:
       - LITELLM_ENDPOINT=http://litellm:4000/v1/chat/completions
       - LITELLM_EMBEDDINGS_ENDPOINT=http://litellm:4000/v1/embeddings
@@ -144,9 +142,6 @@ services:
       - LUNA_TELEGRAM_BOT_TOKEN=${LUNA_TELEGRAM_BOT_TOKEN}
       - LUNA_PI_API_TOKEN=${LUNA_PI_API_TOKEN}
       - LUNA_GOOGLE_SERVICE_ACCOUNT=${LUNA_GOOGLE_SERVICE_ACCOUNT:-}
-      # The speaker: off while SPEAKER_TOKEN is empty; its requests spend SPEAKER_GATEWAY_KEY
-      - SPEAKER_TOKEN=${SPEAKER_TOKEN:-}
-      - SPEAKER_GATEWAY_KEY=${SPEAKER_GATEWAY_KEY:-}
       - LUNAGPT_DATABASE_URL=postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@langfuse-db:5432/lunagpt
       - SEARXNG_URL=http://searxng:8080
       # Feedback scores, evaluation runs and the weekly model health: the same project keys the gateway uses

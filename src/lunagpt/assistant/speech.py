@@ -20,13 +20,8 @@ from lunagpt.config import settings
 logger = logging.getLogger("lunagpt.assistant.speech")
 
 VOICE_MODELS = ("luna-voice", "luna-voice-lite")
-# The speaker in the room: the lite model, same voice, about 2 s for a sentence against 3.1–3.4 s (2026-12-13)
-FAST_VOICE_MODELS = ("luna-voice-lite", "luna-voice")
 VOICE_NAME = "Capella"  # the owner's choice on 2026-11-13; it reads Russian and English
 SPEECH_TIMEOUT_SECONDS = 90.0
-# At the speaker someone stands waiting: on 2026-12-13 a piece of an answer took 65 s to be voiced, and the
-# line to the phone dropped meanwhile. A slow model gives way to the next one, then to an error chime.
-FAST_SPEECH_TIMEOUT_SECONDS = 10.0
 SLOW_SPEECH_SECONDS = 6.0
 MAX_SPOKEN_CHARS = 3000  # about three and a half minutes, enough for a bedtime story
 # Links, code, tables and formulas make no sense read aloud, so those replies stay text only.
@@ -196,15 +191,12 @@ async def _synthesize(
     raise RuntimeError("no voice model answered")
 
 
-async def speak_reply(reply: str, fast: bool = False) -> SpokenReply | None:
-    """Voice a reply, or return None: the text has already been sent, so a failure here must stay quiet.
-    `fast` puts the quicker model first, for someone waiting to hear the answer."""
+async def speak_reply(reply: str) -> SpokenReply | None:
+    """Voice a reply, or return None: the text has already been sent, so a failure here must stay quiet."""
     text = speakable_text(reply)
     if text is None:
         return None
     try:
-        if fast:
-            return await _synthesize(text, FAST_VOICE_MODELS, FAST_SPEECH_TIMEOUT_SECONDS)
         return await _synthesize(text, VOICE_MODELS)
     except Exception:
         logger.warning("could not voice a reply", exc_info=True)

@@ -17,12 +17,6 @@ ADULT_ROLES = ("owner", "adult")
 FAMILY_ROLES = ("owner", "adult", "kid")
 
 
-def is_device(telegram_id: int) -> bool:
-    """A household device with a member of its own (the speaker): negative, as no Telegram user is. It is
-    talked to by voice, so nothing meant for a person's chat (news of an update, the Pi's alarms) goes to it."""
-    return telegram_id < 0
-
-
 PERSON_ROLE_TO_MEMBER_ROLE = {"adult": "adult", "kid": "kid", "guest": "guest"}
 PENDING = "pending"
 REJECTED = "rejected"

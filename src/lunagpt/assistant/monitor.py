@@ -27,8 +27,8 @@ HEARTBEAT_INTERVAL_SECONDS = 30
 FAMILY_SYNC_INTERVAL_SECONDS = 300
 FAILURES_BEFORE_ALERT = 3
 RESTART_DELAY_SECONDS = 30
-# The speaker's line drops when the event loop does not answer its pings for 20 s. A stall this long is
-# logged with the code that held the loop, so the next one names its cause.
+# A held event loop stalls every chat at once. A stall this long is logged with the code that held the
+# loop, so the next one names its cause.
 STALL_SECONDS = 2.0
 TICK_SECONDS = 0.25
 PI_DOWN_TEXT = "⚠️ HomeSec на Raspberry Pi не отвечает. Команды сети могут быть недоступны. Luna работает."
@@ -129,15 +129,13 @@ def apply_owner_settings(answer: dict[str, Any], root: Path | None = None) -> No
 async def send_heartbeats(
     pi: PiClient,
     session_factory: async_sessionmaker[AsyncSession],
-    speaker: Callable[[], dict[str, Any]] | None = None,
 ) -> None:
-    """Prove to the Pi that Luna is alive, share who to tell if it stops, and how her speaker is."""
+    """Prove to the Pi that Luna is alive and share who to tell if it stops."""
     while True:
         try:
             async with session_factory() as db:
                 members = await access.list_members(db)
-            people = [m.telegram_id for m in members if not access.is_device(m.telegram_id)]
-            answer = await pi.heartbeat(people, speaker() if speaker is not None else None)
+            answer = await pi.heartbeat([m.telegram_id for m in members])
             apply_owner_settings(answer)
         except (PiUnavailableError, PiConflictError, PiNotFoundError) as exc:
             logger.warning("heartbeat failed: %s", type(exc).__name__)

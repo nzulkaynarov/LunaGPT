@@ -57,13 +57,9 @@ class PiClient:
             return False
         return response.status_code < 500
 
-    async def heartbeat(self, member_chat_ids: list[int], speaker: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Say Luna is alive, and how her speaker is if she has one; the answer carries what the owner set
-        in HomeSec for this PC."""
-        body: dict[str, Any] = {"member_chat_ids": member_chat_ids}
-        if speaker is not None:
-            body["speaker"] = speaker
-        answer = await self._request("POST", "heartbeat", body)
+    async def heartbeat(self, member_chat_ids: list[int]) -> dict[str, Any]:
+        """Say Luna is alive; the answer carries what the owner set in HomeSec for this PC."""
+        answer = await self._request("POST", "heartbeat", {"member_chat_ids": member_chat_ids})
         return answer if isinstance(answer, dict) else {}
 
     async def people(self) -> list[dict[str, Any]]:
