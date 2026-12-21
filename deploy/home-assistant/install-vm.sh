@@ -177,5 +177,6 @@ virsh dominfo "$VM_NAME" | grep -E "State|Autostart|Max memory|CPU\(s\)"
 echo "MAC address: $(virsh domiflist "$VM_NAME" | awk '/bridge/ {print $5}')"
 
 say "Done"
-echo "Home Assistant takes a few minutes on the first start. It is then at http://homeassistant.local:8123"
+echo "Home Assistant takes a few minutes on the first start. It is then at http://homeassistant.local:8123 for the"
+echo "first setup and on port 80 after it,"
 echo "or at the address the router gives the MAC above. HomeSec will report it as a new device."
