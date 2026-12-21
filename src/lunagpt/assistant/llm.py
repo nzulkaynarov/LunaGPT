@@ -302,12 +302,6 @@ SPOKEN_BLOCK = (
     "её целиком, но не длиннее 2000 знаков; иначе хватит 2–4 предложений. "
     "Говори обычной речью: без ссылок, списков, таблиц и формул. Не упоминай голос, озвучку и текстовый формат."
 )
-# The speaker in the room: an answer is heard while people wait, so it is as short as a voice assistant's.
-SPEAKER_BLOCK = (
-    "\n\nТебя слушают через колонку в комнате, это может быть любой из семьи. Отвечай одним-двумя короткими "
-    "предложениями, как голосовой помощник: главное сразу, без вступлений. Новости: три главные, по одной фразе. "
-    "Сказку или историю рассказывай целиком, но не длиннее 1500 знаков."
-)
 # Without this the local model added 3/4 + 2/5 as 11/20 in the photo benchmark; with it, 23/20.
 PHOTO_BLOCK = (
     "\n\nК сообщению приложено фото. Если на нём задание или задача, решай по шагам, проверяй вычисления "
@@ -365,7 +359,6 @@ class ReplyOptions:
     on_cost: Callable[[float], None] | None = None
     family_facts: tuple[str, ...] = ()
     spoken: bool = False
-    device: bool = False  # heard from the speaker in the room, by whoever is there
     image: bytes | None = None
     image_type: str = "image/jpeg"
     earlier_photo: bool = False  # the image is the one sent a few minutes ago, attached again for a follow-up
@@ -728,8 +721,6 @@ async def generate_reply(
         prompt += PLANNER_BLOCK.format(planner=options.planner)
     if options.spoken:
         prompt += SPOKEN_BLOCK
-    if options.device:
-        prompt += SPEAKER_BLOCK
     user: str | list[dict[str, Any]] = text
     if options.image is not None:
         prompt += EARLIER_PHOTO_BLOCK if options.earlier_photo else PHOTO_BLOCK

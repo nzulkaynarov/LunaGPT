@@ -27,14 +27,6 @@ class Settings(BaseSettings):
     # The service account's JSON key, on one line; empty keeps Google Calendar off.
     luna_google_service_account: str = ""
 
-    # The speaker in the room: the phone's token for its line into Luna, the gateway key its requests spend
-    # (its own budget), and the small Vosk model that hears its name. An empty token keeps the speaker off.
-    speaker_token: str = ""
-    speaker_gateway_key: str = ""
-    speaker_host: str = "0.0.0.0"  # noqa: S104 - inside the container; the host publishes it on the LAN only
-    speaker_port: int = 8765
-    speaker_vosk_model: str = "/models/vosk-ru"
-
     # The CAD projects folder shared with the luna-cad worker; absent on a host without the CAD part.
     cad_projects_dir: str = "/data/cad-projects"
 

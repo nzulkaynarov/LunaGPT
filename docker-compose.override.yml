@@ -7,7 +7,3 @@ services:
   litellm:
     ports:
       - "192.168.88.241:${LITELLM_PORT:-4000}:4000"
-  # The speaker's line from the phone in the room; its token is checked on every connection.
-  luna-assistant:
-    ports:
-      - "192.168.88.241:8765:8765"

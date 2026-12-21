@@ -47,7 +47,7 @@ async def test_the_weather_is_for_the_named_city_or_the_persons_own(monkeypatch:
 
     monkeypatch.setattr(brief, "outlook", outlook)
     monkeypatch.setattr(brief, "find_city", find_city)
-    home = AssistantMember(telegram_id=-101, name="Колонка", role="adult")
+    home = AssistantMember(telegram_id=7, name="Мама", role="adult")
     home.brief_city, home.brief_lat, home.brief_lon = "Ташкент", 41.3, 69.2
 
     assert await weather_for(home, "") == "Погода, Ташкент:\nСейчас 5°."

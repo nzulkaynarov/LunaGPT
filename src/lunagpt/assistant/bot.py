@@ -305,7 +305,7 @@ class LunaBot:
         told = 0
         for member in people:
             current = updates.version(member.role, menu_layout(member.role))
-            if member.seen_version == current or access.access_ended(member) or access.is_device(member.telegram_id):
+            if member.seen_version == current or access.access_ended(member):
                 continue
             restart = InlineKeyboardMarkup(
                 inline_keyboard=[
@@ -499,9 +499,7 @@ class LunaBot:
         if asks_for_voice(text):
             await self._chat(member, without_voice_words(text), speak=True)
             return
-        # The speaker is heard, never read: its answers are always spoken.
-        speak = spoken_note is not None or access.is_device(user_id)
-        await self._chat(member, text, speak=speak, message_id=message.message_id)
+        await self._chat(member, text, speak=spoken_note is not None, message_id=message.message_id)
 
     async def member(self, telegram_id: int) -> AssistantMember | None:
         """A member of the family by their Telegram id; None for someone who is not one."""
@@ -805,7 +803,6 @@ class LunaBot:
                     on_cost=costs.append,
                     family_facts=await self._memory.family.recall(current.role, text) if self._memory else (),
                     spoken=speak,
-                    device=access.is_device(user_id),
                     image=image,
                     image_type=image_type,
                     earlier_photo=earlier_photo,
@@ -830,7 +827,7 @@ class LunaBot:
         sent = await send_model_reply(self._bot, user_id, reply, self.projects.offer_markup(user_id))
         await self.feedback.remember(user_id, sent, trace_id)
         await self._react(user_id, message_id, DONE_REACTION if member.role == "kid" else None)
-        if speak and not stopped and not access.is_device(user_id):  # the speaker voices it in parts itself
+        if speak and not stopped:
             await self._send_voice_reply(user_id, reply)
         if self._memory and text != PHOTO_DEFAULT and not scheduled:
             task = asyncio.create_task(self._memory.remember(user_id, member.role, text))

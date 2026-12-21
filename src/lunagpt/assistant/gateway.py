@@ -1,8 +1,8 @@
 """Which gateway key a model call is made with.
 
-Every call of Luna's goes out with the assistant's key, except those made for a household device such as
-the speaker: it has a key of its own with its own budget, so a busy kitchen cannot use up the family's
-month. The key is chosen for a whole turn, and tasks started inside the turn keep it."""
+Every call of Luna's goes out with the assistant's key, except those made for a household device with a
+key of its own and its own budget, so a busy kitchen cannot use up the family's month. The key is
+chosen for a whole turn, and tasks started inside the turn keep it."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
