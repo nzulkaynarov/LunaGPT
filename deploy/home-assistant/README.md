@@ -17,6 +17,9 @@ keeps its own backups, and the whole machine can later move to a small box of it
 | Models | LiteLLM integration → Luna's gateway `http://192.168.88.241:4000`, key alias `home-assistant` ($10 per 30 days). Conversation agent «luna-fast» with Luna's prompt, device control limited to exposed entities; the preferred Assist pipeline «Луна» (Russian) uses it, simple commands are handled locally first |
 | Backups | Daily at 04:45 to the machine's own disk, 7 copies, encrypted; the owner keeps the key (emergency kit). A copy off the machine is still to be set up |
 | Luna's token | A long-lived token «Luna» from the owner's profile, in LunaGPT `.env` as `HA_TOKEN` |
+| MQTT | Add-on «Mosquitto broker», port 1883 only (1884, 8883, 8884 closed), starts with the machine, watchdog on. HomeSec logs in as `homesec`, a login of the add-on only (not a Home Assistant account); its password lives only in the Pi's HomeSec `.env` (`HS_MQTT_*`) |
+| HomeSec | Read-only, published by HomeSec over MQTT discovery: `sensor.homesec_person_<id>_internet` per child and `sensor.homesec_unowned_devices`; unavailable when HomeSec stops |
+| Wall panel | User `pult` (not an admin) and the «Пульт» dashboard on the Talisman phone; described in the Talisman repository, `docs/panel.md` |
 
 ## Install
 
