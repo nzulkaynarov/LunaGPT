@@ -13,8 +13,9 @@ keeps its own backups, and the whole machine can later move to a small box of it
 | Network | Bridge `br0` over `enp3s0`; the server keeps its MAC and `192.168.88.241`, the machine gets its own LAN address |
 | Image | Home Assistant OS 18.4 (`haos_ova-18.4.qcow2.xz`, sha256 checked against the GitHub release digest) |
 | Address | `192.168.88.93`, a static lease on the router pinned by HomeSec; HomeSec lists it as «Home Assistant» (infrastructure) |
-| Remote access | Tailscale on the server forwards ports 80 and 8123 to the machine: `http://100.65.202.127/` inside the tailnet only |
-| Models | LiteLLM integration → Luna's gateway `http://192.168.88.241:4000`, key alias `home-assistant` ($10 per 30 days). Conversation agent «luna-fast» with Luna's prompt, device control limited to exposed entities |
+| Web address | Port 80: `http://192.168.88.93/` at home, `http://100.65.202.127/` inside the tailnet (Tailscale on the server forwards port 80 to the machine). Port 8123 answered only until the first setup was finished |
+| Models | LiteLLM integration → Luna's gateway `http://192.168.88.241:4000`, key alias `home-assistant` ($10 per 30 days). Conversation agent «luna-fast» with Luna's prompt, device control limited to exposed entities; the preferred Assist pipeline «Луна» (Russian) uses it, simple commands are handled locally first |
+| Backups | Daily at 04:45 to the machine's own disk, 7 copies, encrypted; the owner keeps the key (emergency kit). A copy off the machine is still to be set up |
 | Luna's token | A long-lived token «Luna» from the owner's profile, in LunaGPT `.env` as `HA_TOKEN` |
 
 ## Install
@@ -37,6 +38,8 @@ After the script, HomeSec reports the machine as a new device: mark it «Инф�
 - Text to speech through the gateway does not work yet: the LiteLLM integration asks for mp3, and Gemini
   TTS returns only PCM or WAV. Voice is a later step; it needs a format the integration accepts.
 - The gateway has no speech-to-text model yet.
+- The REST call `/api/conversation/process` uses the built-in agent unless `agent_id` is given: Luna passes
+  `conversation.luna_fast`.
 
 ## Day to day
 
@@ -45,7 +48,6 @@ virsh -r -c qemu:///system list --all       # state; read-only works without the
 virsh -c qemu:///system shutdown haos       # clean stop; `start` to start
 ```
 
-Tailscale forwarding, if it is ever lost: `tailscale serve --bg --tcp 80 tcp://192.168.88.93:80` and the
-same for 8123 (Home Assistant redirects 8123 to port 80).
+Tailscale forwarding, if it is ever lost: `tailscale serve --bg --tcp 80 tcp://192.168.88.93:80`.
 
 Home Assistant updates the OS and itself from its own settings page. Backups: Settings → System → Backups.
