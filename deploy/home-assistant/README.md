@@ -12,7 +12,10 @@ keeps its own backups, and the whole machine can later move to a small box of it
 | Virtual machine | `haos`: 2 vCPU, 4 GB RAM, 32 GB disk at `/var/lib/libvirt/images/haos.qcow2`, starts with the server |
 | Network | Bridge `br0` over `enp3s0`; the server keeps its MAC and `192.168.88.241`, the machine gets its own LAN address |
 | Image | Home Assistant OS 18.4 (`haos_ova-18.4.qcow2.xz`, sha256 checked against the GitHub release digest) |
-| Models | Home Assistant's LiteLLM integration talks to Luna's gateway at `http://192.168.88.241:4000` with its own key |
+| Address | `192.168.88.93`, a static lease on the router pinned by HomeSec; HomeSec lists it as «Home Assistant» (infrastructure) |
+| Remote access | Tailscale on the server forwards ports 80 and 8123 to the machine: `http://100.65.202.127/` inside the tailnet only |
+| Models | LiteLLM integration → Luna's gateway `http://192.168.88.241:4000`, key alias `home-assistant` ($10 per 30 days). Conversation agent «luna-fast» with Luna's prompt, device control limited to exposed entities |
+| Luna's token | A long-lived token «Luna» from the owner's profile, in LunaGPT `.env` as `HA_TOKEN` |
 
 ## Install
 
@@ -29,12 +32,20 @@ is kept in `/root/netplan-backup-<time>`.
 
 After the script, HomeSec reports the machine as a new device: mark it «Инфраструктура».
 
+## Known gaps
+
+- Text to speech through the gateway does not work yet: the LiteLLM integration asks for mp3, and Gemini
+  TTS returns only PCM or WAV. Voice is a later step; it needs a format the integration accepts.
+- The gateway has no speech-to-text model yet.
+
 ## Day to day
 
 ```bash
-virsh -c qemu:///system list --all          # state (the server's user is in the libvirt group)
-virsh -c qemu:///system domifaddr haos --source arp
+virsh -r -c qemu:///system list --all       # state; read-only works without the libvirt group
 virsh -c qemu:///system shutdown haos       # clean stop; `start` to start
 ```
+
+Tailscale forwarding, if it is ever lost: `tailscale serve --bg --tcp 80 tcp://192.168.88.93:80` and the
+same for 8123 (Home Assistant redirects 8123 to port 80).
 
 Home Assistant updates the OS and itself from its own settings page. Backups: Settings → System → Backups.
