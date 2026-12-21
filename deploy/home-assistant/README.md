@@ -19,6 +19,7 @@ keeps its own backups, and the whole machine can later move to a small box of it
 | Luna's token | A long-lived token «Luna» from the owner's profile, in LunaGPT `.env` as `HA_TOKEN` |
 | MQTT | Add-on «Mosquitto broker», port 1883 only (1884, 8883, 8884 closed), starts with the machine, watchdog on. HomeSec logs in as `homesec`, a login of the add-on only (not a Home Assistant account); its password lives only in the Pi's HomeSec `.env` (`HS_MQTT_*`) |
 | HomeSec | Read-only, published by HomeSec over MQTT discovery: `sensor.homesec_person_<id>_internet` per child and `sensor.homesec_unowned_devices`; unavailable when HomeSec stops |
+| TV in the hall | Sony KD-55A8 through Android TV Remote: `media_player.televizor_v_zale` (exposed to Luna) and `remote.televizor_v_zale`. It changes volume only in steps, so Luna gets the script `script.televizor_v_zale_gromkost` (louder, quieter, mute; 1–15 steps). The same TV through Google Cast is `media_player.televizor_v_zale_translyatsiya`, hidden from Luna. Power state checked 2026-12-21: off stays off, `turn_on` wakes it in a second |
 | Wall panel | User `pult` (not an admin) and the «Пульт» dashboard on the Talisman phone; described in the Talisman repository, `docs/panel.md` |
 
 ## Install

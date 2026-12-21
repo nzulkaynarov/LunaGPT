@@ -9,7 +9,7 @@ from aiogram.types import Message
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from lunagpt.assistant import bot, menu, updates
+from lunagpt.assistant import about, bot, menu, updates
 from lunagpt.config import settings
 from lunagpt.models import AssistantMember
 
@@ -23,10 +23,13 @@ def test_the_version_follows_the_menu_and_the_news() -> None:
     assert updates.version("adult", adult) != updates.version("adult", adult + [["🆕"]])
     assert updates.newest_news() and all("2026" not in line for line in updates.newest_news())
     # news of what only adults have reaches the adults, and the children's version does not move for it
-    assert any("«🏗 Проекты»" in line for line in updates.newest_news("adult"))
-    assert any("«🏗 Проекты»" in line for line in updates.newest_news("owner"))
-    assert updates.newest_news("kid") and not any("Проекты" in line for line in updates.newest_news("kid"))
-    assert "Проекты" not in updates.notice("kid", random.Random(1))
+    adults_only = updates.newest_news("adult")
+    assert adults_only and adults_only == updates.newest_news("owner")
+    adult_text, kid_text = about.about_luna("adult", None), about.about_luna("kid", None)
+    assert any(line in adult_text and line not in kid_text for line in adults_only)
+    kid_news = updates.newest_news("kid")
+    assert kid_news and not set(adults_only) & set(kid_news)
+    assert not any(line in updates.notice("kid", random.Random(1)) for line in adults_only)
 
 
 def test_the_notice_is_a_cat_joke_and_guests_hear_no_family_news() -> None:
