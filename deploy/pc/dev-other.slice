@@ -1,0 +1,7 @@
+[Unit]
+Description=Other development sessions (LunaGPT, KetoCare, ...)
+
+[Slice]
+CPUWeight=100
+MemoryMax=8G
+MemorySwapMax=2G

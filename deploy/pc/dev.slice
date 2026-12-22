@@ -1,0 +1,8 @@
+[Unit]
+Description=All Claude Code development sessions
+
+[Slice]
+# 30.7 GB RAM. This is the limit when nothing else needs memory; dev-budget.service moves it
+# every few seconds to what the machine really has left (Docker stacks and the Home Assistant
+# VM live outside this slice and come and go). The per-project limits below it overlap on purpose.
+MemoryMax=26G

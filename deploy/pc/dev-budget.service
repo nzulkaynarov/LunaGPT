@@ -1,0 +1,11 @@
+[Unit]
+Description=LunaGPT: the development sessions' memory limit follows what the machine has left
+
+[Service]
+ExecStart=%h/projects/LunaGPT/scripts/dev-budget.py
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=default.target
