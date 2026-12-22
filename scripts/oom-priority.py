@@ -8,6 +8,11 @@ bonus from oom_score_adj. Everything a session starts inherits the session's own
 oom_score_adj to the maximum for everything in those cgroups except Claude, the shells that hold
 it (the tmux pane dies with them) and its MCP servers; among the rest the largest still goes
 first. Raising one's own processes needs no privileges. Stdlib only, one pass every 5 s.
+
+The mark is inherited: a Claude typed into a pane whose idle shell was already marked starts as a
+first victim, and on 2026-12-22 a machine-wide shortage killed such a Claude instead of a test
+run. So every pass also takes the mark back off Claude, the shells that hold it and its MCP
+servers. Going back down to the value this service runs with needs no privileges either.
 """
 
 import os
@@ -37,25 +42,54 @@ class Proc:
     adj: int
 
 
+def _is_mcp(p: Proc) -> bool:
+    return any(m in p.cmdline for m in MCP_MARKS)
+
+
+def _lineage(procs: list[Proc]) -> set[int]:
+    """Claude and everything above it: the pane shell, tmux and so on."""
+    by_pid = {p.pid: p for p in procs}
+    out: set[int] = set()
+    for p in procs:
+        if p.comm == "claude":
+            pid = p.pid
+            while pid in by_pid and pid not in out:
+                out.add(pid)
+                pid = by_pid[pid].ppid
+    return out
+
+
 def to_raise(procs: Iterable[Proc]) -> list[int]:
     """Pids in a session cgroup (or test browsers anywhere) that are not Claude, its ancestors
     or MCP, below TARGET."""
     procs = list(procs)
-    by_pid = {p.pid: p for p in procs}
-    keep: set[int] = set()
-    for p in procs:
-        if p.comm == "claude":
-            pid = p.pid
-            while pid in by_pid and pid not in keep:  # the pane shell, tmux and so on
-                keep.add(pid)
-                pid = by_pid[pid].ppid
+    keep = _lineage(procs)
     out = []
     for p in procs:
-        if p.pid in keep or p.adj >= TARGET or any(m in p.cmdline for m in MCP_MARKS):
+        if p.pid in keep or p.adj >= TARGET or _is_mcp(p):
             continue
         if TEST_BROWSER in p.cmdline or any(part in p.cgroup for part in SESSION_CGROUPS):
             out.append(p.pid)
     return out
+
+
+def to_restore(procs: Iterable[Proc]) -> list[int]:
+    """Claude, its ancestors and its MCP servers that carry the mark: inherited from a marked
+    shell, or put on a shell while it sat idle."""
+    procs = list(procs)
+    by_pid = {p.pid: p for p in procs}
+    lineage = _lineage(procs)
+
+    def served_by_claude(p: Proc) -> bool:
+        # an MCP server hangs off Claude directly or through its own launcher (npm exec → node);
+        # a test run with "mcp" in its command line hangs off a shell and keeps the mark
+        while _is_mcp(p) and p.ppid in by_pid:
+            p = by_pid[p.ppid]
+            if p.comm == "claude":
+                return True
+        return False
+
+    return [p.pid for p in procs if p.adj >= TARGET and (p.pid in lineage or served_by_claude(p))]
 
 
 def _read(pid: int, uid: int) -> Proc | None:
@@ -77,16 +111,19 @@ def _read(pid: int, uid: int) -> Proc | None:
         return None  # gone, or not ours to read
 
 
-def one_pass(uid: int) -> int:
+def _set(pid: int, value: int) -> bool:
+    try:
+        (PROC / str(pid) / "oom_score_adj").write_text(str(value))
+    except OSError:
+        return False  # exited between the scan and the write
+    return True
+
+
+def one_pass(uid: int, base: int) -> int:
+    """Marks the work and unmarks Claude; returns how many processes changed."""
     procs = [p for d in PROC.iterdir() if d.name.isdigit() and (p := _read(int(d.name), uid))]
-    raised = 0
-    for pid in to_raise(procs):
-        try:
-            (PROC / str(pid) / "oom_score_adj").write_text(str(TARGET))
-            raised += 1
-        except OSError:
-            pass  # exited between the scan and the write
-    return raised
+    changed = sum(_set(pid, base) for pid in to_restore(procs))
+    return changed + sum(_set(pid, TARGET) for pid in to_raise(procs))
 
 
 def main() -> None:
@@ -94,8 +131,10 @@ def main() -> None:
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     uid = os.getuid()
+    # what an unmarked process of this user runs with: the service itself is one
+    base = int((PROC / "self" / "oom_score_adj").read_text())
     while not stop.is_set():
-        one_pass(uid)
+        one_pass(uid, base)
         stop.wait(EVERY_S)
 
 
