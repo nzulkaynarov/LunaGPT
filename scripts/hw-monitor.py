@@ -44,6 +44,8 @@ SERVICES = os.environ.get(
 BACKUPS = {
     "luna": Path(os.environ.get("LUNAGPT_BACKUP_DIR", "/data/backups/lunagpt")),
     "homesec": Path(os.environ.get("HOMESEC_BACKUP_DIR", "/data/backups/homesec")),
+    # Home Assistant's own nightly backup, copied off its VM by Talisman_OS ha/backup/pull-backups.sh.
+    "ha": Path(os.environ.get("HA_BACKUP_DIR", "/data/backups/ha")),
 }
 HWMON = Path("/sys/class/hwmon")
 FIELDS = (
