@@ -72,3 +72,27 @@ def test_an_orphan_of_a_killed_session_still_goes_first(oom: ModuleType) -> None
 def test_already_marked_processes_are_left_alone(oom: ModuleType) -> None:
     procs = [_p(oom, 50, 1, "claude"), _p(oom, 51, 50, "pytest", adj=1000)]
     assert oom.to_raise(procs) == []
+
+
+def test_a_claude_started_from_a_marked_shell_loses_the_inherited_mark(oom: ModuleType) -> None:
+    # 2026-12-22: the idle pane shell was marked, Claude typed into it inherited the mark and
+    # was the one the kernel killed when the whole machine ran out of memory
+    procs = [
+        _p(oom, 10, 1, "tmux: server"),
+        _p(oom, 11, 10, "bash", adj=1000),
+        _p(oom, 12, 11, "claude", cgroup=SESSION, adj=1000),
+        _p(oom, 13, 12, "node", cgroup=SESSION, cmdline="node mcp-pdf-server --stdio", adj=1000),
+        _p(oom, 14, 12, "pytest", cgroup=SESSION, adj=1000),
+        _p(oom, 15, 12, "npm exec", cgroup=SESSION, cmdline="npm exec @modelcontextprotocol/server-pdf", adj=1000),
+        _p(oom, 16, 15, "node", cgroup=SESSION, cmdline="node /x/mcp/server.js", adj=1000),
+        _p(oom, 17, 12, "bash", cgroup=SESSION, cmdline="bash -c uv run pytest", adj=1000),
+        _p(oom, 18, 17, "pytest", cgroup=SESSION, cmdline="pytest tests/test_mcp.py", adj=1000),  # work, not a server
+        _p(oom, 20, 10, "bash", adj=1000),  # another pane, still idle: its mark stays
+    ]
+    assert oom.to_restore(procs) == [11, 12, 13, 15, 16]
+    assert oom.to_raise(procs) == []
+
+
+def test_nothing_is_restored_when_no_mark_was_inherited(oom: ModuleType) -> None:
+    procs = [_p(oom, 11, 1, "bash"), _p(oom, 12, 11, "claude"), _p(oom, 14, 12, "pytest", adj=1000)]
+    assert oom.to_restore(procs) == []
