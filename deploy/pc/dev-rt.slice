@@ -1,0 +1,10 @@
+[Unit]
+Description=RT_Platform development: first call on CPU and memory
+# No MemoryHigh: throttling at a soft limit is memory pressure, and systemd-oomd kills
+# the whole session for sustained pressure (2026-11-22 05:33). MemoryMax lets the kernel
+# kill only the biggest process (OOMPolicy=continue in claude-session).
+
+[Slice]
+CPUWeight=500
+MemoryMax=21G
+MemorySwapMax=4G
