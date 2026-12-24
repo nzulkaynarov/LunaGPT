@@ -72,7 +72,7 @@ def test_a_run_enters_when_first_and_there_is_room(heavy: ModuleType, tmp_path: 
     me = _ticket(heavy, 11)
     heavy.write_ticket(tmp_path, me)
     files = {"/proc/meminfo": _meminfo(12.0), "/proc/loadavg": "2.0 1 1"}
-    entered, why = heavy.try_enter(tmp_path, me, 1000.0, 12, files.__getitem__, lambda pid: True)
+    entered, why = heavy.try_enter(tmp_path, me, 1000.0, 12, files.__getitem__, lambda pid: True, lambda pid: 0.0)
     assert entered and why == ""
     assert heavy.read_tickets(tmp_path, lambda pid: True)[0].running
 
@@ -87,7 +87,7 @@ def test_it_waits_behind_an_earlier_run_and_while_memory_is_short(heavy: ModuleT
         "behind RailTech_Platform",
     )
     entered, why = heavy.try_enter(tmp_path, first, 1000.0, 12, files.__getitem__, lambda pid: True)
-    assert not entered and why.startswith("3.0 GB free of the 6 needed")
+    assert not entered and why == "3.0 GB free of the 6 needed, load 2.0"
 
 
 def test_runs_enter_one_at_a_time_a_pause_apart(heavy: ModuleType, tmp_path: Path) -> None:
@@ -95,15 +95,40 @@ def test_runs_enter_one_at_a_time_a_pause_apart(heavy: ModuleType, tmp_path: Pat
     heavy.write_ticket(tmp_path, one)
     heavy.write_ticket(tmp_path, two)
     files = {"/proc/meminfo": _meminfo(20.0), "/proc/loadavg": "2.0 1 1"}
+    none = lambda pid: 0.0  # noqa: E731
     now = (tmp_path / "lock").stat().st_mtime if (tmp_path / "lock").exists() else 0.0
-    assert heavy.try_enter(tmp_path, one, now + 10_000.0, 12, files.__getitem__, lambda pid: True)[0]
+    assert heavy.try_enter(tmp_path, one, now + 10_000.0, 12, files.__getitem__, lambda pid: True, none)[0]
     stamp = (tmp_path / "admitted").stat().st_mtime
-    assert heavy.try_enter(tmp_path, two, stamp + 5.0, 12, files.__getitem__, lambda pid: True) == (
+    assert heavy.try_enter(tmp_path, two, stamp + 5.0, 12, files.__getitem__, lambda pid: True, none) == (
         False,
         "another run has just started",
     )
     # the first run is over already: nothing to wait for
-    assert heavy.try_enter(tmp_path, two, stamp + 5.0, 12, files.__getitem__, lambda pid: pid == 32)[0]
+    assert heavy.try_enter(tmp_path, two, stamp + 5.0, 12, files.__getitem__, lambda pid: pid == 32, none)[0]
+
+
+def test_a_going_run_keeps_the_room_it_has_not_taken_yet(heavy: ModuleType, tmp_path: Path) -> None:
+    # 2026-12-24: three runs entered while 17 GB was free, grew later and ran the machine dry
+    going, me = _ticket(heavy, 61, need_gb=8.0, running=True), _ticket(heavy, 62, need_gb=8.0)
+    heavy.write_ticket(tmp_path, going)
+    heavy.write_ticket(tmp_path, me)
+    files = {"/proc/meminfo": _meminfo(16.0), "/proc/loadavg": "2.0 1 1"}
+    taken = {61: 1.0, 62: 0.0}
+    entered, why = heavy.try_enter(tmp_path, me, 1e9, 12, files.__getitem__, lambda pid: True, taken.__getitem__)
+    assert (entered, why) == (False, "16.0 GB free of the 10 needed, load 2.0, 7.0 GB held")
+    taken[61] = 9.0  # it has grown to its size: what is free now is free
+    assert heavy.try_enter(tmp_path, me, 1e9, 12, files.__getitem__, lambda pid: True, taken.__getitem__)[0]
+
+
+def test_memory_of_a_run_is_its_whole_process_tree(heavy: ModuleType, tmp_path: Path) -> None:
+    page = heavy.os.sysconf("SC_PAGE_SIZE")
+    for pid, parent, gb in ((10, 1, 1.0), (11, 10, 2.0), (12, 11, 0.5), (20, 1, 4.0)):
+        (tmp_path / str(pid)).mkdir()
+        rest = ["S", str(parent)] + ["0"] * 19 + [str(int(gb * GB / page))]
+        (tmp_path / str(pid) / "stat").write_text(f"{pid} (node (x) y) {' '.join(rest)}\n")
+    (tmp_path / "self").mkdir()
+    assert heavy.tree_rss_gb(10, tmp_path) == pytest.approx(3.5)
+    assert heavy.tree_rss_gb(99, tmp_path) == 0.0
 
 
 def test_a_dead_run_leaves_the_queue(heavy: ModuleType, tmp_path: Path) -> None:
@@ -154,3 +179,25 @@ def test_small_moves_are_not_written(dev_budget: ModuleType, tmp_path: Path) -> 
     assert dev_budget.one_pass(tmp_path, meminfo) is None
     meminfo.write_text(_meminfo(7.0))
     assert dev_budget.one_pass(tmp_path, meminfo) == int(12.5 * GB)
+
+
+def test_it_waits_three_times_longer_behind_a_going_run(heavy: ModuleType, tmp_path: Path) -> None:
+    heavy.write_ticket(tmp_path, _ticket(heavy, 71, since=-500.0, need_gb=8.0, running=True))
+    me = _ticket(heavy, 72, since=0.0, need_gb=8.0)
+    files = {"/proc/meminfo": _meminfo(12.0), "/proc/loadavg": "2.0 1 1"}
+    clock = iter([0.0, 0.0, 61.0, 61.0, 181.0, 181.0])
+    said: list[str] = []
+    waited = heavy.wait_for_turn(
+        tmp_path,
+        me,
+        60.0,
+        12,
+        lambda s: None,
+        lambda: next(clock),
+        said.append,
+        files.__getitem__,
+        lambda pid: True,
+        lambda pid: 0.0,
+    )
+    assert waited == 181.0  # not at 61 s: the going run will give its room back
+    assert said[0].endswith("8.0 GB held") and said[-1].endswith("starting anyway")
