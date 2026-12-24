@@ -5,10 +5,11 @@ Several Claude sessions work on this machine at once, each for its own project. 
 builds, end-to-end runs and renders used to start whenever a session wanted, and on 2026-12-22
 they ran the whole machine out of memory six times in an hour. This is the queue they share.
 
-A run waits until enough memory is free and the processors are not already queueing work. Runs
-are let in one at a time, a short pause apart, so the memory the previous one takes is seen
-before the next is judged. RailTech goes ahead of the other projects, then first come, first
-served. Nobody waits forever: after `--wait` minutes the run starts anyway.
+A run waits until enough memory is free and the processors are not already queueing work. The
+runs that are already going keep the room they asked for and have not taken yet: on 2026-12-24
+three runs entered within an hour while 17 GB was free, grew later and ran the machine dry.
+RailTech goes ahead of the other projects, then first come, first served. Nobody waits forever:
+after `--wait` minutes the run starts anyway, three times later while another run is going.
 
 The command replaces this process, so its output, exit code and signals are its own.
 `heavy --status` shows who runs and who waits. HEAVY_OFF=1 skips the queue. Stdlib only.
@@ -24,11 +25,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-NEED_GB = 4.0  # what a run is assumed to take unless it says otherwise
+NEED_GB = 8.0  # what a run is assumed to take unless it says otherwise; real suites took 6 and more
 RESERVE_GB = 2.0  # kept free for the home: Luna, Home Assistant, databases
 MAX_LOAD_PER_CPU = 2.0
 SETTLE_S = 20.0
 WAIT_MIN = 20.0
+BUSY_WAIT_FACTOR = 3.0  # how much longer to wait while another run is going and room is short
 POLL_S = 3.0
 FIRST = ("RailTech_Platform",)  # projects that go ahead of the rest
 PROJECTS = Path.home() / "projects"
@@ -69,10 +71,41 @@ def available_gb(meminfo: str) -> float:
     return 0.0
 
 
-def has_room(meminfo: str, loadavg: str, cpus: int, need_gb: float) -> bool:
-    """Memory for the run on top of the home's reserve, and processors that are not swamped."""
+def has_room(meminfo: str, loadavg: str, cpus: int, need_gb: float, held_gb: float = 0.0) -> bool:
+    """Memory for the run on top of the home's reserve and of what going runs still hold; processors not swamped."""
     load = float(loadavg.split()[0])
-    return available_gb(meminfo) >= need_gb + RESERVE_GB and load <= MAX_LOAD_PER_CPU * max(cpus, 1)
+    return available_gb(meminfo) - held_gb >= need_gb + RESERVE_GB and load <= MAX_LOAD_PER_CPU * max(cpus, 1)
+
+
+def tree_rss_gb(root: int, proc: Path = Path("/proc")) -> float:
+    """Memory held by a process and everything it started, as far as the process tree shows it.
+
+    Containers a run starts through Docker are not its children, so they count as not taken yet
+    and the run keeps its whole room: the queue then errs towards waiting.
+    """
+    children: dict[int, list[int]] = {}
+    rss: dict[int, int] = {}
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
+            pid, parent, pages = int(entry.name), int(fields[1]), int(fields[21])
+        except (OSError, ValueError, IndexError):
+            continue  # gone while we looked
+        children.setdefault(parent, []).append(pid)
+        rss[pid] = pages
+    total, todo = 0, [root]
+    while todo:
+        pid = todo.pop()
+        total += rss.get(pid, 0)
+        todo.extend(children.get(pid, ()))
+    return total * os.sysconf("SC_PAGE_SIZE") / 1024**3
+
+
+def held_gb(tickets: Sequence[Ticket], taken: Callable[[int], float]) -> float:
+    """Room the going runs asked for and have not taken yet."""
+    return sum(max(0.0, t.need_gb - taken(t.pid)) for t in tickets if t.running)
 
 
 def next_up(tickets: Sequence[Ticket]) -> Ticket | None:
@@ -123,8 +156,9 @@ def try_enter(
     cpus: int,
     read: Callable[[str], str] = _read,
     alive: Callable[[int], bool] = _alive,
+    taken: Callable[[int], float] = tree_rss_gb,
 ) -> tuple[bool, str]:
-    """One look at the queue under its lock. Returns (let in, why not)."""
+    """One look at the queue under its lock. Returns (let in, why not); a reason ending in "held" means going runs."""
     stamp = folder / "admitted"
     with (folder / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -141,9 +175,11 @@ def try_enter(
             return False, "another run has just started"
         try:
             meminfo, loadavg = read("/proc/meminfo"), read("/proc/loadavg")
-            if not has_room(meminfo, loadavg, cpus, me.need_gb):
+            held = held_gb(tickets, taken)
+            if not has_room(meminfo, loadavg, cpus, me.need_gb, held):
                 free, load = available_gb(meminfo), loadavg.split()[0]
-                return False, f"{free:.1f} GB free of the {me.need_gb + RESERVE_GB:.0f} needed, load {load}"
+                why = f"{free:.1f} GB free of the {me.need_gb + RESERVE_GB:.0f} needed, load {load}"
+                return False, f"{why}, {held:.1f} GB held" if held > 0 else why
         except (OSError, ValueError, IndexError):
             pass  # the load cannot be read here, so it cannot be a reason to wait
         write_ticket(folder, Ticket(**{**asdict(me), "running": True}))
@@ -161,6 +197,7 @@ def wait_for_turn(
     say: Callable[[str], None] = lambda text: print(text, file=sys.stderr, flush=True),
     read: Callable[[str], str] = _read,
     alive: Callable[[int], bool] = _alive,
+    taken: Callable[[int], float] = tree_rss_gb,
 ) -> float:
     """Blocks until the run may start; returns the seconds waited."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -168,18 +205,20 @@ def wait_for_turn(
     told = ""
     while True:
         waited = clock() - me.since
-        entered, why = try_enter(folder, me, clock(), cpus, read, alive)
+        entered, why = try_enter(folder, me, clock(), cpus, read, alive, taken)
         if entered:
             if told:
                 say(f"heavy: starting after {waited / 60:.1f} min")
             return waited
-        if waited >= wait_s:
+        # room held by a going run comes back when it ends, so that is worth a longer wait
+        if waited >= (wait_s * BUSY_WAIT_FACTOR if why.endswith("held") else wait_s):
             write_ticket(folder, Ticket(**{**asdict(me), "running": True}))
             say(f"heavy: waited {waited / 60:.0f} min ({why}), starting anyway")
             return waited
-        if why != told:
+        kind = "room" if " GB free" in why else why  # the free memory moves all the time; tell it once
+        if kind != told:
             say(f"heavy: waiting, {why}")
-            told = why
+            told = kind
         sleep(POLL_S)
 
 
@@ -197,8 +236,10 @@ def status(folder: Path) -> str:
 
 def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="heavy", description=__doc__.split("\n\n")[0])
-    parser.add_argument("--mem", type=float, default=NEED_GB, help="memory the run needs, GB (default 4)")
-    parser.add_argument("--wait", type=float, default=WAIT_MIN, help="minutes to wait at most (default 20)")
+    parser.add_argument("--mem", type=float, default=NEED_GB, help="memory the run needs, GB (default 8)")
+    parser.add_argument(
+        "--wait", type=float, default=WAIT_MIN, help="minutes to wait at most (default 20; tripled behind a going run)"
+    )
     parser.add_argument("--status", action="store_true", help="show who runs and who waits")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- command to run")
     args = parser.parse_args(argv)
