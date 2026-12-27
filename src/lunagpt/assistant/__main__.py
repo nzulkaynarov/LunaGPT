@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from aiogram import Bot, Dispatcher
 
-from lunagpt.assistant import usage
+from lunagpt.assistant import home, usage, wall_panel
 from lunagpt.assistant.bot import LunaBot, build_router
 from lunagpt.assistant.internet_desk import watch_time_requests
 from lunagpt.assistant.llm import generate_quiz, generate_reply
@@ -49,6 +49,10 @@ async def main() -> None:
     if resumed:
         logger.info("%d project builds were under way when Luna stopped", resumed)
     logger.info("Luna AI Assistant started as @%s", me.username)
+    # The wall panel reads the shopping list from Home Assistant; without a home there is nowhere to copy it.
+    with_home = (
+        [supervise("wall panel", lambda: wall_panel.mirror_shopping(async_session_factory))] if home.installed() else []
+    )
     await asyncio.gather(
         dispatcher.start_polling(
             bot,
@@ -66,6 +70,7 @@ async def main() -> None:
             "weekly report",
             lambda: usage.watch_weekly(bot, async_session_factory, local_now, ModelHealth(langfuse).lines),
         ),
+        *with_home,
     )
 
 
