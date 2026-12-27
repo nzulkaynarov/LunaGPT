@@ -21,6 +21,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -64,8 +65,12 @@ OOM_KILL = re.compile(r"[Oo]ut of memory: Killed process (\d+) \(([^)]*)\).*?ano
 # The line before each kill: whether one cgroup's limit or the whole PC ran out, and the cgroup
 # of the killed task, which tells the Claude session it belonged to.
 OOM_CONTEXT = re.compile(r"oom-kill:constraint=(\w+).*?task_memcg=([^,]+).*?,pid=(\d+)")
+# The cgroup whose limit ran out. Outside the sessions' shared budget it is one service's own limit.
+OOM_LIMIT = re.compile(r"oom_memcg=([^,]+)")
 OOM_EVENTS_KEPT = 20
 RT_SLICE = "/dev-rt.slice"  # claude-session puts RT_Platform here, even after its scope is gone
+SESSIONS_SLICE = "/dev.slice"  # the budget all Claude sessions share
+CGROUP_ROOT = Path("/sys/fs/cgroup")
 
 
 def _read(path: Path) -> str:
@@ -282,26 +287,52 @@ def session_of(cgroup: str, sessions: dict[str, str]) -> str | None:
     return "RT_Platform" if RT_SLICE in cgroup else None
 
 
-def oom_events(text: str, sessions: dict[str, str]) -> list[dict[str, Any]]:
-    """The newest kills: when, what, in which session, whether Claude itself or the whole PC."""
-    context: dict[str, tuple[str, str]] = {}
+def limit_gb(cgroup: str) -> float | None:
+    """The memory limit of a cgroup that still exists, in GB."""
+    text = _read(CGROUP_ROOT / cgroup.lstrip("/") / "memory.max")
+    return round(int(text) / 2**30, 1) if text.isdigit() else None
+
+
+def unit_of(limited: str) -> str | None:
+    """The service or container whose own limit ran out: "karkas-desk-dev" for its .service.
+
+    None when the limit is the sessions' shared budget, which the session names better."""
+    if not limited or SESSIONS_SLICE in limited:
+        return None
+    name = limited.rstrip("/").rsplit("/", 1)[-1].removesuffix(".service").removesuffix(".scope")
+    if name.startswith("docker-"):
+        name = name[:19]  # "docker-" and the short container id, as `docker ps` shows it
+    return name[:120] or None
+
+
+def oom_events(
+    text: str, sessions: dict[str, str], limit: Callable[[str], float | None] = limit_gb
+) -> list[dict[str, Any]]:
+    """The newest kills: when, what, in which session, whether Claude itself or the whole PC.
+
+    A kill outside every session, by one service's own limit, names that service and its limit."""
+    context: dict[str, tuple[str, str, str]] = {}
     events: list[dict[str, Any]] = []
     for line in text.splitlines():
         if found := OOM_CONTEXT.search(line):
             constraint, cgroup, pid = found.groups()
-            context[pid] = (constraint, cgroup)
+            at_limit = OOM_LIMIT.search(line)
+            context[pid] = (constraint, cgroup, at_limit.group(1) if at_limit else "")
         elif kill := OOM_KILL.search(line):
             pid, name, rss_kb = kill.groups()
-            constraint, cgroup = context.get(pid, ("", ""))
-            events.append(
-                {
-                    "at": line.split(" ", 1)[0],
-                    "process": _victim(name, rss_kb),
-                    "session": session_of(cgroup, sessions) if cgroup else None,
-                    "claude": name == "claude",
-                    "whole_pc": constraint == "CONSTRAINT_NONE",
-                }
-            )
+            constraint, cgroup, limited = context.get(pid, ("", "", ""))
+            event: dict[str, Any] = {
+                "at": line.split(" ", 1)[0],
+                "process": _victim(name, rss_kb),
+                "session": session_of(cgroup, sessions) if cgroup else None,
+                "claude": name == "claude",
+                "whole_pc": constraint == "CONSTRAINT_NONE",
+            }
+            if event["session"] is None and (unit := unit_of(limited)):
+                event["unit"] = unit
+                if (size := limit(limited)) is not None:
+                    event["limit_gb"] = size
+            events.append(event)
     return events[-OOM_EVENTS_KEPT:]
 
 
