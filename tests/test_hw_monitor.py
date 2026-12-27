@@ -143,6 +143,36 @@ def test_each_kill_names_its_session_and_whether_claude_or_the_whole_pc(hw: Modu
     ]
 
 
+def test_a_kill_by_one_services_own_limit_names_the_service(hw: ModuleType) -> None:
+    desk = "/user.slice/user-1000.slice/user@1000.service/app.slice/karkas-desk-dev.service"
+    budget = "/user.slice/user-1000.slice/user@1000.service/dev.slice"
+    journal = "\n".join(
+        [
+            "2026-12-27T22:44:07+05:00 umar14j kernel: oom-kill:constraint=CONSTRAINT_MEMCG,"
+            f"nodemask=(null),oom_memcg={desk},task_memcg={desk},task=python,pid=21,uid=1000",
+            "2026-12-27T22:44:07+05:00 umar14j kernel: Memory cgroup out of memory: Killed process "
+            "21 (python) total-vm:3600280kB, anon-rss:1171968kB, file-rss:50040kB",
+            # the sessions' shared budget is not a service: the session names it, or nobody does
+            "2026-12-27T23:00:00+05:00 umar14j kernel: oom-kill:constraint=CONSTRAINT_MEMCG,"
+            f"oom_memcg={budget},task_memcg={budget}/run-p9.scope,task=node,pid=22,uid=1000",
+            "2026-12-27T23:00:00+05:00 umar14j kernel: Memory cgroup out of memory: Killed process "
+            "22 (node) total-vm:1000kB, anon-rss:1048576kB, file-rss:0kB",
+        ]
+    )
+    events = hw.oom_events(journal, {}, limit={desk: 2.0}.get)
+    assert events[0] == {
+        "at": "2026-12-27T22:44:07+05:00",
+        "process": "python 1.1 GB",
+        "session": None,
+        "claude": False,
+        "whole_pc": False,
+        "unit": "karkas-desk-dev",
+        "limit_gb": 2.0,
+    }
+    assert "unit" not in events[1] and events[1]["process"] == "node 1.0 GB"
+    assert hw.unit_of("/system.slice/docker-" + "45f133e50189" * 5 + "abcd.scope") == ("docker-45f133e50189")
+
+
 def test_tailscale_expiry_in_days(hw: ModuleType) -> None:
     now = datetime(2026, 11, 20, tzinfo=UTC)
     status = json.dumps({"Self": {"KeyExpiry": "2026-12-01T00:00:00Z"}})
