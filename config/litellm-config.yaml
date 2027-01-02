@@ -14,7 +14,9 @@ model_list:
       api_base: os.environ/OLLAMA_API_BASE
       # The model's own limit. Measured on the RX 580 on 2027-01-02: 6.1 of 8 GB, all on the card.
       num_ctx: 32768
-      keep_alive: 4h
+      # No keep_alive here, on purpose. Ollama 0.40.15 drops a pending eviction when the model being evicted
+      # gets a request that carries its own keep_alive, and then every request for the other model waits
+      # for good (53 minutes on 2027-01-02, reproduced twice). Set OLLAMA_KEEP_ALIVE in the Ollama service.
       # A full window is read at about 100 tokens a second, far past the common 120 s limit below.
       timeout: 900
       stream_timeout: 900
@@ -32,7 +34,9 @@ model_list:
       # the desktop; the model's own limit of 131072 takes 6.8 GB.
       num_ctx: 65536
       think: false
-      keep_alive: 4h
+      # No keep_alive here, on purpose. Ollama 0.40.15 drops a pending eviction when the model being evicted
+      # gets a request that carries its own keep_alive, and then every request for the other model waits
+      # for good (53 minutes on 2027-01-02, reproduced twice). Set OLLAMA_KEEP_ALIVE in the Ollama service.
       # A long text is read at about 190 tokens a second, far past the common 120 s limit below.
       timeout: 900
       stream_timeout: 900
