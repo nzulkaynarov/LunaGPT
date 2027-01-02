@@ -9,9 +9,15 @@ model_list:
   # ----------------------------------------------------------------------------
   - model_name: luna-coder
     litellm_params:
-      model: ollama/qwen2.5-coder:7b
+      # The chat route: the plain `ollama/` one passes neither keep_alive nor tools on to Ollama.
+      model: ollama_chat/qwen2.5-coder:7b
       api_base: os.environ/OLLAMA_API_BASE
-      num_ctx: 8192
+      # The model's own limit. Measured on the RX 580 on 2027-01-02: 6.1 of 8 GB, all on the card.
+      num_ctx: 32768
+      keep_alive: 4h
+      # A full window is read at about 100 tokens a second, far past the common 120 s limit below.
+      timeout: 900
+      stream_timeout: 900
     model_info:
       description: "Локальная модель для автокомплита и кода на GPU RX 580 (бесплатно, офлайн)"
       mode: chat
@@ -22,9 +28,14 @@ model_list:
     litellm_params:
       model: ollama_chat/gemma4:e4b
       api_base: os.environ/OLLAMA_API_BASE
-      num_ctx: 8192
+      # Measured on the RX 580 on 2027-01-02: 5.8 of 8 GB at 65536, which leaves room for luna-embed and
+      # the desktop; the model's own limit of 131072 takes 6.8 GB.
+      num_ctx: 65536
       think: false
-      keep_alive: 30m
+      keep_alive: 4h
+      # A long text is read at about 190 tokens a second, far past the common 120 s limit below.
+      timeout: 900
+      stream_timeout: 900
     model_info:
       description: "Основная модель общего назначения на своей RX 580 (бесплатно)"
       mode: chat
